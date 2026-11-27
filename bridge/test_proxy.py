@@ -1663,3 +1663,55 @@ def test_recover_max_bounds_the_tries():
     with make_client(router, recover=True, recover_max=2, recover_delay=0.01) as client:
         r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
     assert len(router.requests) == 3 and "overloaded" in error_of(r)["message"]
+
+
+def test_finish_check_continues_an_unfinished_task():
+    replies = iter(["I changed the parser. Next the tests have to be updated.",
+                    None])
+
+    def reply(n):
+        text = next(replies)
+        return text if text is not None else call_block(n, "bash", {"command": "mvn test"})
+    router = FakeRouter(reply, reply)
+    with make_client(router, finish_check="always") as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+        done = [e for e in client.app.state.bridge.monitor.recent if e["kind"] == "done"][-1]
+    message = r.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "bash" and "parser" in message["content"]
+    assert "Check it against the user's task" in router.requests[1]["json"]["messages"][-1]["content"]
+    assert done["checked"] == "continued"
+
+
+def test_finish_check_keeps_a_real_final_answer():
+    router = FakeRouter(lambda n: "All 12 tests pass; the change is complete.", lambda n: "DONE")
+    with make_client(router, finish_check="always") as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+        done = [e for e in client.app.state.bridge.monitor.recent if e["kind"] == "done"][-1]
+    assert r.json()["choices"][0]["message"]["content"] == "All 12 tests pass; the change is complete."
+    assert done["checked"] == "done" and "12 tests" in done["said"] and len(router.requests) == 2
+
+
+def test_finish_check_off():
+    router = FakeRouter(lambda n: "Half done.")
+    with make_client(router, finish_check="off") as client:
+        client.post("/v1/chat/completions", json=tools_payload())
+    assert len(router.requests) == 1
+
+
+
+def test_a_call_block_with_a_wrong_id_is_corrected_not_shown_as_text():
+    router = FakeRouter(lambda n: '<pi_tool_call id="">\n{"name": "bash", "arguments": {"command": "ls"}}\n</pi_tool_call>',
+                        lambda n: call_block(n, "bash", {"command": "ls"}))
+    with make_client(router) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+    message = r.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "bash" and len(router.requests) == 2
+    assert "wrong id" in router.requests[1]["json"]["messages"][-1]["content"]
+
+
+def test_a_quoted_example_block_stays_text():
+    text = 'The protocol looks like this:\n```\n<pi_tool_call id="SESSION_NONCE">\n{"name": "x"}\n</pi_tool_call>\n```'
+    router = FakeRouter(lambda n: text)
+    with make_client(router) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+    assert len(router.requests) == 1 and "SESSION_NONCE" in r.json()["choices"][0]["message"]["content"]

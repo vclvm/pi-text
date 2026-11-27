@@ -51,6 +51,11 @@ COLORS = {"request": "1;36", "end_ok": "1;32", "end_bad": "1;31", "warn": "33", 
 
 
 TAIL_EVERY = 20  # seconds between "what the model is writing now" lines in the log
+TURN_OVER = {  # why the agent's turn ended, after the bridge's finish check (FINISH_CHECK)
+    "done": "the model confirmed the task is done or needs your answer (FINISH_CHECK)",
+    "stopped": "asked whether the task is done, the model still made no tool call: tell it to go on",
+    None: "the model answered without a tool call (FINISH_CHECK did not ask it; FINISH_CHECK: always does)",
+}
 PI_GIVES_UP = 120  # no new request this long after a failed one: Pi's back-off (maxAgentDelayMs 60 s) is over
 
 
@@ -187,7 +192,8 @@ class View:
         elif rid in self.active and e.get("phase") and e["phase"] != self.active[rid]["phase"]:
             self.active[rid].update(phase=e["phase"], since=t)
         if k == "done":
-            self.outcome[rid] = {"finish": e.get("finish"), "calls": e.get("call_args") or e.get("calls") or []}
+            self.outcome[rid] = {"finish": e.get("finish"), "calls": e.get("call_args") or e.get("calls") or [],
+                                 "checked": e.get("checked"), "said": e.get("said") or ""}
         elif k == "error":
             self.outcome[rid] = {"error": e.get("message", "")}
 
@@ -250,7 +256,7 @@ class View:
             return f"⚙ Pi is running {calls[0]}{more} — for {since}; the model is asked again when it is done"
         if last.get("finish") == "length":
             return f"⚠ the last reply was cut off at max_tokens {since} ago: Pi has probably stopped"
-        return f"✓ the model answered {since} ago: Pi is waiting for you"
+        return f"■ the agent's turn is over {since} ago: {TURN_OVER.get(last.get('checked'), TURN_OVER[None])}"
 
     def show(self, e: dict) -> None:
         k = e.get("kind")
@@ -418,9 +424,17 @@ class View:
                 text += f"\n    {call}"
             if e.get("said"):
                 text += f"\n    the model said: {e['said']}"
+            if e.get("checked") == "continued":
+                text += "\n    asked whether the task is done, the model went on with the tool call above"
+            elif e.get("checked") == "stopped" and e.get("check_said"):
+                text += f"\n    asked whether the task is done, it answered: {e['check_said']}"
             self.line(e, "info", text)
         elif k == "error":
             self.line(e, "err", f"  ✗ error {e.get('status')} to Pi: {e.get('message')}")
+        elif k == "finish_check":
+            why = "it promised an action" if e.get("announced") else "the turn would end here"
+            self.line(e, "warn", f"  ? the model answered without a tool call ({why}): the bridge asks it whether the "
+                                 f"task is really done, before Pi stops")
         elif k == "end":
             self.summary(e)
         else:
@@ -497,6 +511,14 @@ class View:
             text += f"\n  {pings} keep-alive ping(s) sent to Pi while it waited"
         if e.get("outcome") == "client disconnected":
             text += "\n  Pi closed the connection before the end (Esc, or its own timeout/abort)"
+        result = self.last if self.last and self.last.get("rid") == rid else {}
+        if ok and result.get("finish") not in (None, "tool_calls"):
+            text += (f"\n  ■ THE AGENT'S TURN IS OVER (finish={result['finish']}, no tool call): Pi stops and waits for "
+                     f"you.\n    {TURN_OVER.get(result.get('checked'), TURN_OVER[None])}")
+            if result.get("said"):
+                text += f"\n    its last words: {result['said'][-200:]}"
+        elif ok and result.get("finish") == "tool_calls":
+            text += "\n  the agent goes on: Pi runs the tool call(s) and asks the model again"
         if spent and total >= 3:
             phase, secs = max(spent.items(), key=lambda kv: kv[1])
             share = 100 * secs / total if total else 0

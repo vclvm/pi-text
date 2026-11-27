@@ -129,6 +129,9 @@ class Settings:
     upstream_stream_usage: bool = True  # send stream_options.include_usage upstream
     max_retries: int = 2              # corrective re-asks after a malformed tool call
     announced_retries: int = 1        # re-asks when a reply promises an action but calls no tool; 0 = off
+    finish_check: str = "announced"   # a reply without a tool call ends the agent's turn: "always" = ask the
+                                      # model once whether the task is really done, "announced" = only when
+                                      # the reply promises an action, "off" (from_env: always)
     upstream_resends: int = 2         # replies requested again after a cut-off stream, an empty reply or a stall
     first_token_timeout: float = 0.0  # seconds after the router's headers without anything from the model:
                                       # the reply is requested again; 0 = never (from_env: 300)
@@ -180,6 +183,8 @@ class Settings:
                 alternatives = self.model_fallbacks[model] = [alternatives]
             if not isinstance(alternatives, list) or not all(isinstance(a, str) for a in alternatives):
                 raise ValueError(f"MODEL_FALLBACKS[{model!r}] must be a model id or a list of model ids")
+        if self.finish_check not in FINISH_CHECK_MODES:
+            raise ValueError(f"FINISH_CHECK must be one of {', '.join(FINISH_CHECK_MODES)} (got {self.finish_check!r})")
         if self.keep_thinking not in KEEP_THINKING_MODES:
             raise ValueError(f"KEEP_THINKING must be one of {', '.join(KEEP_THINKING_MODES)} (got {self.keep_thinking!r})")
         for pattern, params in self.model_params.items():
@@ -204,6 +209,7 @@ class Settings:
             upstream_stream_usage=_env_bool("UPSTREAM_STREAM_USAGE", True),
             max_retries=int(os.environ.get("MAX_RETRIES", "2")),
             announced_retries=int(os.environ.get("ANNOUNCED_RETRIES", "1")),
+            finish_check=os.environ.get("FINISH_CHECK", "always").strip().lower() or "off",
             upstream_resends=int(os.environ.get("UPSTREAM_RESENDS", "2")),
             first_token_timeout=float(os.environ.get("FIRST_TOKEN_TIMEOUT", "300")),
             stall_timeout=float(os.environ.get("STALL_TIMEOUT", "120")),
@@ -233,6 +239,7 @@ class Settings:
 
 
 KEEP_THINKING_MODES = ("field", "text", "off")
+FINISH_CHECK_MODES = ("always", "announced", "off")
 BRIDGE_PARAMS = ("keep_thinking",)  # MODEL_PARAMS keys the bridge itself uses (never sent upstream)
 
 
@@ -1117,6 +1124,11 @@ def _partial_suffix(s: str, tag: str) -> int:
 
 _ID_RE = re.compile(r"""\bid\s*=\s*["']([^"']*)["']""")
 _NONCE_LIKE = re.compile(r"[0-9a-f]{16}")  # a wrong but nonce-shaped id is a real (mistaken) call
+
+
+def _mangled_call(text: str, tag: str) -> bool:
+    """A reply that holds a call block with a JSON object but no code fence anywhere: meant as a call."""
+    return "```" not in text and bool(re.search(rf"<{re.escape(tag)}\b[^<>]*>\s*\{{", text))
 MAX_TAG_ATTRS = 300  # an opening tag longer than this is prose, not a tool call
 
 
@@ -1533,6 +1545,13 @@ ANNOUNCED_MESSAGE = (
     "[bridge] Your reply says what you are about to do, but it has no tool call, so your turn ended and "
     "nothing was done. If you meant to act, make the tool call now (only the call; do not repeat the text). "
     "If you have really finished or need the user's answer, reply with only the word DONE.")
+
+FINISH_CHECK_MESSAGE = (
+    "[bridge] Your reply has no tool call, so it ends your turn: the agent stops and waits until the user "
+    "writes again. Check it against the user's task. If anything of the task is still to do (a change, a "
+    "command, a test, a check of the result), continue now with the next tool call (only the call; do not "
+    "repeat the text). If the task is completely done, or you need the user's answer or decision to go on, "
+    "reply with only the word DONE.")
 
 # The last paragraph of a reply that ends the turn while promising to act ("Now let me write the test:").
 _ANNOUNCE_RE = re.compile(
@@ -2158,10 +2177,11 @@ class Bridge:
         messages = list(prep.upstream["messages"]) + extra
         streamed_text = False
         usage = None
-        nudged = 0  # re-asks after a reply that promised an action without a tool call
+        nudged = 0  # re-asks after a reply that ended the turn without a tool call
+        answer = ""  # that reply (what Pi shows when the model confirms it is done)
         attempts = record.setdefault("attempts", []) if record is not None else []
         try:
-            for attempt in range(self.s.max_retries + 1):
+            for attempt in range(self.s.max_retries + 2):  # + the finish check
                 payload = {**prep.upstream, "messages": messages}
                 info: dict[str, Any] = {"upstream_request": payload if attempt else "(see upstream)"}
                 attempts.append(info)
@@ -2326,14 +2346,32 @@ class Bridge:
                                            f"after {attempt + 1} tries: {e}",
                                       "bridge_protocol_error" if e.retryable else "bridge_truncated") from e
                 said = _THINK_RE.sub("", "".join(raw)).strip()
-                if not calls and prep.tools and finish == "stop" and announces_action(said) \
-                        and nudged < self.s.announced_retries and attempt < self.s.max_retries:
+                if not calls and prep.tools and attempt < self.s.max_retries and _mangled_call(said, prep.tag):
+                    # A call block outside any code, with an id that is not the session's: taken for an
+                    # example it would reach Pi as text, and Pi would stop. Ask for the call again.
+                    info["error"] = (f"the <{prep.tag}> block has a wrong id; every tool call block must start "
+                                     f"with <{prep.tag} id=\"{prep.nonce}\">")
+                    log.warning("attempt %d: %s | raw reply: %.500s", attempt + 1, info["error"], said)
+                    trace(f"!! invalid tool protocol: {info['error']}")
+                    messages = messages + [
+                        {"role": "assistant", "content": said},
+                        {"role": "user", "content": correction_message(info["error"], prep.nonce, prep.tag, prep.tools)},
+                    ]
+                    continue
+                announced = announces_action(said)
+                check = self.s.finish_check == "always" or (self.s.finish_check == "announced" and announced)
+                if not calls and prep.tools and finish == "stop" and check and not stray \
+                        and nudged < self.s.announced_retries and attempt <= self.s.max_retries:
                     nudged += 1
-                    info["error"] = f'the reply promises an action but calls no tool: "{_said(raw, 160)}"'
-                    log.warning("attempt %d: %s; asking again", attempt + 1, info["error"])
-                    trace(f"!! {info['error']}; asking again")
-                    messages = messages + [{"role": "assistant", "content": said},
-                                           {"role": "user", "content": ANNOUNCED_MESSAGE}]
+                    answer = answer or said
+                    info["error"] = (f'the reply promises an action but calls no tool: "{_said(raw, 160)}"' if announced
+                                     else f'the reply ends the turn without a tool call: "{_said(raw, 160)}"')
+                    log.info("attempt %d: %s; asking whether the task is done", attempt + 1, info["error"])
+                    trace(f"!! {info['error']}; asking whether the task is done")
+                    trace.event("finish_check", announced=announced, said=_said(raw))
+                    messages = messages + [{"role": "assistant", "content": said or "(empty)"},
+                                           {"role": "user", "content": ANNOUNCED_MESSAGE if announced
+                                            else FINISH_CHECK_MESSAGE}]
                     continue
                 if nudged and not calls:
                     # The model confirmed it is done: its first answer is what Pi shows; drop "DONE".
@@ -2352,10 +2390,13 @@ class Bridge:
                 if stray:
                     trace("-> client: extra text", stray)
                 trace(f"-> client: finish={'tool_calls' if calls else finish or 'stop'} usage={json.dumps(usage)}")
+                checked = None if not nudged else "continued" if calls else (
+                    "done" if said.strip(" .!`*").upper() == "DONE" else "stopped")
                 trace.event("done", finish="tool_calls" if calls else (finish or "stop"),
                             calls=[c["function"]["name"] for c in calls], attempts=attempt + 1,
                             call_args=[_call_summary(c) for c in calls],
-                            said=None if calls else _said(raw))
+                            said=None if calls else _said([answer]) if answer else _said(raw),
+                            checked=checked, check_said=_said(raw, 200) if checked == "stopped" else None)
                 yield "finish", "tool_calls" if calls else (finish or "stop")
                 return
         finally:
