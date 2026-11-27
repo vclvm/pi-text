@@ -135,7 +135,7 @@ Pi talks to the bridge, never to the router directly:
 pi ──(Chat Completions, tools)──▶ bridge 127.0.0.1:8789 ──(text only)──▶ router / OpenRouter
 ```
 
-Checked against Pi 1.5.0.
+Checked against Pi 1.6.1.
 
 ### 1. Start the bridge
 
@@ -361,7 +361,12 @@ The trace and dumps contain your prompts, code and command output: keep them loc
 | `PROTOCOL_TAG` | `pi_tool_call` | Tag name of tool-call blocks. `tool_call` is the Qwen/Hermes-native tag: models follow it best, but routers with a server-side tool parser swallow it |
 | `REQUIRE_NONCE` | `true` | Reject tool-call blocks without the session id. `false` accepts a missing id (Hermes-style models often drop it) but still rejects a wrong one |
 | `SCHEMA_MISMATCH` | `retry` | `passthrough` hands schema-invalid arguments to Pi and lets Pi report the error to the model |
-| `PING_INTERVAL` | `15` | Seconds between SSE keep-alives |
+| `FIRST_TOKEN_TIMEOUT` | `300` | Seconds after the router's headers without anything from the model (text, thinking or a tool call): the reply is requested again with the same request, counted in `UPSTREAM_RESENDS`. Only the model's output counts: keep-alive comments and empty chunks a router sends while its model hangs don't. `0` = never |
+| `STALL_TIMEOUT` | `120` | The same once the model writes: seconds without anything new. Before any text reached the client the reply is requested again; after, the model is asked to continue after that text (see `RECOVER`). `0` = never |
+| `RECOVER` | `true` | Failures of the way to the model never reach the client: a model that stopped sending, a broken stream, the router's 5xx or timeout, a reply that broke the tool protocol on every re-ask. The bridge asks again after 5, 10, 20… s while `: ping` comments keep the client connected, until it works or the client goes away (Esc). Text the client already has stays: the model gets it back as its own reply with "continue exactly where it stops", and a repetition of it is dropped. Lasting errors still go to the client at once: 4xx, a too long context (Pi compacts on it), a quota or billing error. `false` = such failures go to the client as retryable errors |
+| `RECOVER_MAX` | `0` | At most this many recoveries per request, then the client gets the error; `0` = until it works |
+| `RECOVER_DELAY_MAX` | `60` | The longest pause between two tries (`RECOVER_DELAY`, `5`, is the first) |
+| `PING_INTERVAL` | `15` | Seconds between SSE keep-alives. Also how long the bridge waits for the router's headers before it answers the client and goes on waiting inside the stream |
 | `UPSTREAM_TIMEOUT` | `600` | Upstream read timeout, seconds |
 | `UPSTREAM_EXTRA_BODY` | empty | JSON object merged into every upstream request, e.g. OpenRouter `provider`. Must not set `messages`, `tools`, `stream` and other bridge-owned fields |
 | `UPSTREAM_HEADERS` | empty | JSON object of extra upstream headers (e.g. `HTTP-Referer`, `X-Title`) |
@@ -399,7 +404,9 @@ bridge handles it instead:
   goes to Pi at once. Without a named reset, it retries the same way until the request passes. One 429 pauses every request, not only the one that got it.
 - **Pi stays connected.** A wait of up to `PING_INTERVAL` seconds happens before the response
   starts. A longer wait happens inside the SSE stream, where `: ping` comments keep Pi's connection
-  alive.
+  alive. The same goes for a router that is slow to answer at all: Pi gives up on a request
+  without headers after its `httpIdleTimeoutMs` (5 min), so after `PING_INTERVAL` the bridge answers
+  and waits for the router inside the stream.
 - **Giving up.** The client gets a 429 with `Retry-After` and the message
   `rate limit (429): …, retry in Ns`. The message is worded so that Pi retries. The router's own
   text is in `error.upstream_message`. A 429 that mentions billing or `insufficient_quota` and
@@ -494,6 +501,13 @@ with the history, LiteLLM's per-model token limit (`2.3M of 8M tokens left for t
 since its previous request; this prompt ~40k, max_tokens 32.8k)`: the router's own count, compare
 it with prompt and `max_tokens` to see whether it reserves `max_tokens`), the share of the prompt
 the router served from its cache (`cached_tokens`), and fields the router refused.
+
+When the model stops sending (`FIRST_TOKEN_TIMEOUT`, `STALL_TIMEOUT`) or the router fails, diag
+says so and how the bridge recovers: `↻ recovering #2: … Pi gets no error and is kept connected
+(pings); in 10s: asking the model to continue after the 1.2k chars Pi already has`. While the
+model writes, the status line counts how long it has been silent. An error that did reach Pi is a
+lasting one; when Pi sends nothing for two minutes after it, the status line says that Pi has
+stopped with the work unfinished.
 
 The time of each request is split into phases:
 

@@ -39,10 +39,11 @@ PHASES = {  # phase -> (label in the summary, what it means when it dominates)
     "first_token": ("first token", "the router answered, but the model sent nothing yet: a queue at the "
                                    "provider, a long prompt being processed, or hidden thinking"),
     "generating": ("writing", "the model was writing (see chars/s; reasoning = thinking tokens)"),
+    "recovering": ("recovering", "the bridge waited before asking again after a failure of the router or model"),
 }
 WAITING = {"bridge": "in the bridge", "rate_limit": "waiting for the rate limit",
            "upstream_headers": "waiting for the router to answer", "first_token": "waiting for the first token",
-           "generating": "model is writing"}
+           "generating": "model is writing", "recovering": "the bridge recovers (Pi waits, gets no error)"}
 # Only normal colours on the default background: "bright black" (90) and faint (2) are the
 # background colour in many dark themes (Solarized Dark, …), so secondary text is left uncoloured.
 COLORS = {"request": "1;36", "end_ok": "1;32", "end_bad": "1;31", "warn": "33", "err": "31", "dim": "",
@@ -50,6 +51,9 @@ COLORS = {"request": "1;36", "end_ok": "1;32", "end_bad": "1;31", "warn": "33", 
 
 
 TAIL_EVERY = 20  # seconds between "what the model is writing now" lines in the log
+PI_GIVES_UP = 120  # no new request this long after a failed one: Pi's back-off (maxAgentDelayMs 60 s) is over
+
+
 
 
 def cells(text: str) -> int:
@@ -130,6 +134,8 @@ class View:
         self.shown_params: dict[str, str] = {}   # model -> params last shown for it
         self.remaining: dict[str, float] = {}    # model -> tokens left after its last answer
         self.request_model: dict[str, str] = {}  # rid -> model
+        self.stall_timeout = 0.0                 # the bridge's STALL_TIMEOUT, from /bridge/info
+        self.last_output: dict[str, float] = {}  # rid -> when the model last sent something
 
     def c(self, kind: str, text: str) -> str:
         return f"\033[{COLORS[kind]}m{text}\033[0m" if self.color and COLORS[kind] else text
@@ -206,7 +212,11 @@ class View:
             w = self.writing.get(rid)
             if phase == "generating" and w:
                 more = f", text {kchars(w.get('chars'))} + reasoning {kchars(w.get('reasoning_chars'))} chars"
-                if w.get("tail"):
+                silent = now - self.last_output.get(rid, now)
+                if silent >= 10:
+                    more += f" | ⚠ the model is silent for {ago(silent)}" + (
+                        f" (asked again at {ago(self.stall_timeout)}, STALL_TIMEOUT)" if self.stall_timeout else "")
+                elif w.get("tail"):
                     more += f" | {'thinks' if w.get('now_writing') == 'reasoning' else 'writes'}: …{w['tail'][-90:]}"
             parts.append(f"⏳ {rid} {WAITING.get(phase, phase)} {ago(phase_for)} "
                          f"(total {ago(now - a['start'])}, {a.get('model')}){more}")
@@ -227,6 +237,9 @@ class View:
             return "idle: no request to the model yet"
         since = ago(now - last["t"])
         if last.get("error"):
+            if now - last["t"] > PI_GIVES_UP:
+                return (f"✗ the last request failed {since} ago ({last['error'][:80]}) and Pi did not ask again: "
+                        f"it has stopped, the work is not finished. Type \"continue\" in Pi")
             return (f"✗ the last request failed {since} ago ({last['error'][:80]}): Pi retries after its "
                     f"back-off, or has stopped")
         if last.get("outcome") == "client disconnected":
@@ -319,9 +332,11 @@ class View:
         elif k == "upstream_error":
             self.line(e, "err", f"  ✗ transport error after {e.get('seconds')}s: {e.get('message')}")
         elif k == "first_token":
+            self.last_output[rid] = e.get("t", time.time())
             slow = "  ← model was silent this long" if e.get("seconds", 0) >= 10 else ""
             self.line(e, "info", f"  ← first {e.get('token')} token {e['seconds']:.2f}s after the headers{slow}")
         elif k == "progress":
+            self.last_output[rid] = e.get("t", time.time())
             secs = max(e.get("seconds") or 0, 0.1)
             total = (e.get("chars") or 0) + (e.get("reasoning_chars") or 0)
             self.writing[rid] = e
@@ -366,6 +381,29 @@ class View:
             if e.get("empty"):
                 text += "\n    ⚠ empty reply (no text, no tool call)"
             self.line(e, "warn" if e.get("empty") or cut else "info", text)
+        elif k == "stall":
+            what = "before its first token" if e.get("waiting_for") == "first token" else "in the middle of its reply"
+            text = (f"  ⚠ the model stopped responding: nothing for {e.get('seconds'):.0f}s {what} "
+                    f"({e.get('setting')}; the router may still send keep-alives)")
+            if e.get("then") == "resend":
+                text += (f"\n    Pi is kept connected (pings); the bridge asks the model again with the same "
+                         f"request ({e.get('attempt')}/{e.get('of')})")
+            elif e.get("then") == "continue":
+                text += "\n    part of its reply is already with Pi: the bridge asks the model to continue after it"
+            elif e.get("then") == "recover":
+                text += "\n    Pi is kept connected (pings); the bridge asks the model again after a pause"
+            else:
+                text += "\n    RECOVER is off: Pi gets a retryable error and sends the request again itself"
+            self.line(e, "warn", text)
+        elif k == "headers_in_stream":
+            self.line(e, "warn", f"  ⏳ the router hasn't answered after {e.get('seconds')}s: the bridge already "
+                                 f"answered Pi and keeps it connected with pings while it waits")
+        elif k == "recover":
+            what = (f"asking the model to continue after the {kchars(e.get('continued'))} chars Pi already has"
+                    if e.get("continued") else "the same request again")
+            of = f"/{e['of']}" if e.get("of") else ""
+            self.line(e, "warn", f"  ↻ recovering #{e.get('attempt')}{of}: {e.get('error')}\n    Pi gets no error and "
+                                 f"is kept connected (pings); in {e.get('delay'):.0f}s: {what}")
         elif k == "resend":
             self.line(e, "warn", f"  ↻ {e.get('reason')}: requesting the reply again "
                                  f"({e.get('attempt')}/{e.get('of')})")
@@ -423,6 +461,16 @@ class View:
             lines.append(f"  {model:<{width}}  {params} · earlier thinking: {m.get('keep_thinking')}{dropped}")
         if not models:
             lines.append("  (the router's model list is not available)")
+        self.stall_timeout = float(info.get("stall_timeout") or 0)
+        if "stall_timeout" in info:
+            lines.append(f"  a model that stops sending is asked again: after {info.get('first_token_timeout') or 'never'}s "
+                         f"without a first token (FIRST_TOKEN_TIMEOUT), {info.get('stall_timeout') or 'never'}s silent "
+                         f"in its reply (STALL_TIMEOUT)")
+        if "recover" in info:
+            lines.append("  failures of the router or model: " + (
+                f"Pi gets no error, the bridge asks again until it works (pause ≤{info.get('recover_delay_max')}s"
+                + (f", at most {info['recover_max']} times" if info.get("recover_max") else "") + ")"
+                if info["recover"] else "go to Pi, which retries itself (RECOVER off)"))
         lines.append(f"  REASONING_BUDGET {info.get('reasoning_budget')} · KEEP_THINKING_CHARS "
                      f"{info.get('keep_thinking_chars')} · re-asks {info.get('max_retries')} · resends "
                      f"{info.get('upstream_resends')} · after a 429 retry every ≤{info.get('rate_limit_retry_max')}s")
@@ -458,6 +506,7 @@ class View:
         self.last_tail.pop(rid, None)
         self.sent_tokens.pop(rid, None)
         self.request_model.pop(rid, None)
+        self.last_output.pop(rid, None)
         self.line(e, "end_ok" if ok else "end_bad", text)
 
 

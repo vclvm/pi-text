@@ -129,7 +129,15 @@ class Settings:
     upstream_stream_usage: bool = True  # send stream_options.include_usage upstream
     max_retries: int = 2              # corrective re-asks after a malformed tool call
     announced_retries: int = 1        # re-asks when a reply promises an action but calls no tool; 0 = off
-    upstream_resends: int = 2         # replies requested again after a cut-off stream or an empty reply
+    upstream_resends: int = 2         # replies requested again after a cut-off stream, an empty reply or a stall
+    first_token_timeout: float = 0.0  # seconds after the router's headers without anything from the model:
+                                      # the reply is requested again; 0 = never (from_env: 300)
+    stall_timeout: float = 0.0        # seconds without anything new once the model writes; 0 = never (from_env: 120)
+    recover: bool = False             # failures of the way to the model never reach the client: the bridge asks
+                                      # again (pings keep the client connected) until it works (from_env: on)
+    recover_max: int = 0              # at most this many times per request; 0 = until it works
+    recover_delay: float = 5.0        # the first pause before asking again; doubles each time
+    recover_delay_max: float = 60.0   # up to this
     reasoning_budget: int = 0         # chars of thinking without any answer after which the bridge stops
                                       # the reply and asks again; 0 = never, -1 = auto (70% of max_tokens)
     require_nonce: bool = True        # reject <tool_call> blocks without the session id
@@ -197,6 +205,12 @@ class Settings:
             max_retries=int(os.environ.get("MAX_RETRIES", "2")),
             announced_retries=int(os.environ.get("ANNOUNCED_RETRIES", "1")),
             upstream_resends=int(os.environ.get("UPSTREAM_RESENDS", "2")),
+            first_token_timeout=float(os.environ.get("FIRST_TOKEN_TIMEOUT", "300")),
+            stall_timeout=float(os.environ.get("STALL_TIMEOUT", "120")),
+            recover=_env_bool("RECOVER", True),
+            recover_max=int(os.environ.get("RECOVER_MAX", "0")),
+            recover_delay=float(os.environ.get("RECOVER_DELAY", "5")),
+            recover_delay_max=float(os.environ.get("RECOVER_DELAY_MAX", "60")),
             reasoning_budget=_env_budget("REASONING_BUDGET", "auto"),
             require_nonce=_env_bool("REQUIRE_NONCE", True),
             schema_mismatch=os.environ.get("SCHEMA_MISMATCH", "retry"),
@@ -308,7 +322,7 @@ class Tracer:
 
 # Phase a request enters with each event; the time spent in every phase is summed up for "end".
 PHASE_AFTER = {"request": "bridge", "wait": "rate_limit", "send": "upstream_headers",
-               "first_token": "generating", "reply": "bridge", "retry": "bridge"}
+               "first_token": "generating", "reply": "bridge", "retry": "bridge", "recover": "recovering"}
 PROGRESS_EVERY = 2.0  # seconds between "progress" events while the model is writing
 
 
@@ -452,6 +466,16 @@ class BridgeError(Exception):
         if self.body is not None:
             return self.body
         return {"error": {"message": self.message, "type": self.type, "code": self.code}}
+
+
+class Stalled(BridgeError):
+    """The model stopped sending: nothing for FIRST_TOKEN_TIMEOUT / STALL_TIMEOUT seconds."""
+
+    def __init__(self, seconds: float, waiting_for: str, setting: str):
+        # Worded so that Pi retries ("stream was interrupted", "504") when the bridge can't resend.
+        super().__init__(504, f"upstream stream was interrupted: the model sent nothing for {seconds:.0f}s "
+                              f"(waiting for the {waiting_for}, {setting})", "upstream_stall")
+        self.seconds, self.waiting_for, self.setting = seconds, waiting_for, setting
 
 
 class ProtocolError(Exception):
@@ -1470,6 +1494,40 @@ def parse_tool_calls(raw: str, tools: list[dict], nonce: str, *, require_nonce: 
     return calls, text
 
 
+CONTINUE_MESSAGE = (
+    "Your reply above was cut off: the connection to you broke. Continue it exactly where it stops, "
+    "without repeating anything of it. If you were about to call a tool, call it now."
+)
+# Errors that asking again won't fix (the client must see them): quotas, keys, a too long context.
+_LASTING_ERROR = re.compile(
+    r"insufficient_quota|quota|billing|out of budget|context.?(?:length|window)|maximum context|too long|"
+    r"too many tokens|prompt is too|request_too_large|unauthori[sz]ed|invalid.?api.?key|forbidden", re.I)
+
+
+class _Overlap:
+    """The continuation of a reply the client partly has: drops a repetition of that part."""
+
+    def __init__(self, sent: str):
+        self.sent, self.buf, self.done = sent, "", False
+
+    def feed(self, text: str) -> str:
+        if self.done:
+            return text
+        self.buf += text
+        if self.sent.startswith(self.buf):
+            return ""                       # so far the same as what the client has: hold it
+        self.done = True
+        if self.buf.startswith(self.sent):  # it wrote the whole of it again, then more
+            return self.buf[len(self.sent):]
+        return self.buf
+
+    def flush(self) -> str:
+        if self.done:
+            return ""
+        self.done = True
+        return "" if self.sent.startswith(self.buf) else self.buf
+
+
 THOUGHT_CARRY = 48000  # characters of cut-off thinking given back to the model when asking again
 ANNOUNCED_MESSAGE = (
     "[bridge] Your reply says what you are about to do, but it has no tool call, so your turn ended and "
@@ -1876,6 +1934,11 @@ class Bridge:
             "reasoning_budget": "auto" if self.s.reasoning_budget < 0 else self.s.reasoning_budget,
             "max_retries": self.s.max_retries,
             "upstream_resends": self.s.upstream_resends,
+            "first_token_timeout": self.s.first_token_timeout,
+            "stall_timeout": self.s.stall_timeout,
+            "recover": self.s.recover,
+            "recover_max": self.s.recover_max,
+            "recover_delay_max": self.s.recover_delay_max,
             "rate_limit_retry_max": self.s.rate_limit_retry_max,
             "min_request_interval": self.s.min_request_interval,
             "last_limits": self.last_limits,
@@ -1949,7 +2012,7 @@ class Bridge:
                 response = await self.open(payload, trace=trace)
             finish, done, useful, broken = None, False, False, None
             try:
-                async for kind, value in self.events(response, sink):
+                async for kind, value in self.watched(self.events(response, sink), trace, resend):
                     if kind == "done":
                         done = True
                         continue
@@ -1958,23 +2021,62 @@ class Bridge:
                     elif kind == "native_call" or (kind == "content" and value):
                         useful = True
                     yield kind, value
-            except BridgeError as e:  # the connection broke, or an error object arrived mid-stream
+            except BridgeError as e:  # the connection broke, an error object arrived mid-stream, or a stall
+                if isinstance(e, Stalled):
+                    again = not useful and resend < self.s.upstream_resends
+                    trace.event("stall", seconds=e.seconds, waiting_for=e.waiting_for, setting=e.setting,
+                                then="resend" if again else "to_pi" if not self.s.recover
+                                else "continue" if useful else "recover",
+                                attempt=resend + 1, of=self.s.upstream_resends)
                 if useful or e.status not in (502, 504):
                     raise
                 broken = e
             cut = self.s.upstream_stream and finish is None and not done
             if broken is None and (useful and not cut or finish == "length"):
                 return  # a reply, or one that hit max_tokens (a resend would end the same way)
-            problem = (f"the stream broke ({broken.message[:200]})" if broken else
+            problem = (f"the model sent nothing for {broken.seconds:.0f}s (waiting for the {broken.waiting_for}, "
+                       f"{broken.setting})" if isinstance(broken, Stalled) else
+                       f"the stream broke ({broken.message[:200]})" if broken else
                        "the router ended the stream without finish_reason" if cut else "the reply was empty")
             if useful:  # text already went to the client: it cannot be taken back
                 raise BridgeError(502, f"upstream stream was interrupted: {problem}", "upstream_error")
             if resend < self.s.upstream_resends:
                 log.warning("%s; requesting the reply again (%d/%d)", problem, resend + 1, self.s.upstream_resends)
                 trace(f"!! {problem}; requesting the reply again ({resend + 1}/{self.s.upstream_resends})")
-                trace.event("resend", reason=problem, attempt=resend + 1, of=self.s.upstream_resends)
+                if not isinstance(broken, Stalled):  # the "stall" event already said it
+                    trace.event("resend", reason=problem, attempt=resend + 1, of=self.s.upstream_resends)
         raise BridgeError(502, f"upstream stream was interrupted: {problem} "
                                f"({self.s.upstream_resends + 1} times)", "upstream_error")
+
+    async def watched(self, events: AsyncIterator[tuple[str, Any]], trace: Tracer,
+                      resend: int = 0) -> AsyncIterator[tuple[str, Any]]:
+        """`events`, but raises Stalled when the model sends nothing for FIRST_TOKEN_TIMEOUT seconds
+        after the headers, or for STALL_TIMEOUT seconds once it writes. Only the model's output counts:
+        keep-alive comments and empty chunks a router sends while its model hangs would keep the
+        connection (and httpx's read timeout) alive forever."""
+        iterator = events.__aiter__()
+        last, started = None, time.monotonic()
+        try:
+            while True:
+                limit = self.s.first_token_timeout if last is None else self.s.stall_timeout
+                timeout = max(0.0, (last or started) + limit - time.monotonic()) if limit > 0 else None
+                try:
+                    kind, value = await asyncio.wait_for(iterator.__anext__(), timeout)
+                except StopAsyncIteration:
+                    return
+                except asyncio.TimeoutError:
+                    waiting_for = "first token" if last is None else "next token"
+                    setting = "FIRST_TOKEN_TIMEOUT" if last is None else "STALL_TIMEOUT"
+                    log.warning("the model sent nothing for %.0fs (%s, %s)", limit, waiting_for, setting)
+                    trace(f"!! the model sent nothing for {limit:.0f}s ({waiting_for}, {setting})")
+                    raise Stalled(limit, waiting_for, setting) from None
+                if kind not in ("content", "reasoning") or value:
+                    last = time.monotonic()
+                yield kind, value
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
     def thinking_budget(self, payload: dict) -> int:
         """Characters of answerless thinking after which a reply is stopped: REASONING_BUDGET, or
@@ -1985,11 +2087,75 @@ class Bridge:
         limit = payload.get("max_completion_tokens") or payload.get("max_tokens")
         return int(limit * 4 * 0.7) if isinstance(limit, int) and limit > 0 else 0
 
-    async def run(self, prep: Prepared, first: httpx.Response | None = None,
+    def recoverable(self, e: BridgeError) -> bool:
+        """A failure of the way to the model, not of the request: asking again will work. A quota, a
+        refused key, a too long context (Pi compacts on it) or a reply cut at max_tokens go to Pi."""
+        if not self.s.recover or isinstance(e, RateLimitWait):
+            return False
+        if _LASTING_ERROR.search(e.message):
+            return False
+        return e.type in ("upstream_stall", "upstream_timeout", "upstream_error", "bridge_protocol_error") \
+            or e.status in (408, 425, 500, 502, 503, 504) or 520 <= e.status <= 529
+
+    async def run(self, prep: Prepared, first: "httpx.Response | asyncio.Future | None" = None,
                   record: dict | None = None, trace: Tracer | None = None) -> AsyncIterator[tuple[str, Any]]:
-        """Yields ("text"|"reasoning", str), ("tool_calls", list), ("usage", dict), ("finish", str)."""
+        """Yields ("text"|"reasoning", str), ("tool_calls", list), ("usage", dict), ("finish", str).
+
+        A failure of the way to the model (the model stopped sending, a broken stream, the router's
+        5xx or timeout, a reply that broke the tool protocol every time) doesn't reach the client: the
+        bridge asks again after 5, 10, 20… s (at most RECOVER_DELAY_MAX) until it works, while pings keep
+        the client connected. When text already went to the client, the model is asked to continue
+        after it, and a repetition of that text is dropped."""
         trace = trace if trace is not None else Tracer(Settings())
-        messages = list(prep.upstream["messages"])
+        sent = ""      # the text the client already has
+        recovery = 0
+        try:
+            while True:
+                overlap = _Overlap(sent) if sent else None
+                extra = [{"role": "assistant", "content": sent},
+                         {"role": "user", "content": CONTINUE_MESSAGE}] if sent else []
+                try:
+                    async for kind, value in self._attempt(prep, first if recovery == 0 else None,
+                                                           record, trace, extra):
+                        if kind == "text" and overlap is not None:
+                            value = overlap.feed(value)
+                            if not value:
+                                continue
+                        elif kind in ("tool_calls", "finish") and overlap is not None:
+                            rest = overlap.flush()
+                            if rest:
+                                sent += rest
+                                yield "text", rest
+                        if kind == "text":
+                            sent += value
+                        yield kind, value
+                    return
+                except BridgeError as e:
+                    if not self.recoverable(e) or (self.s.recover_max and recovery >= self.s.recover_max):
+                        raise
+                    recovery += 1
+                    delay = min(self.s.recover_delay_max, self.s.recover_delay * 2 ** (recovery - 1))
+                    log.warning("recovering (#%d, in %.0fs, %d chars already with the client): %s",
+                                recovery, delay, len(sent), e.message[:300])
+                    trace(f"!! {e.message}; the client stays connected, asking again in {delay:.0f}s "
+                          f"(#{recovery})" + (f", continuing after the {len(sent)} chars it has" if sent else ""))
+                    trace.event("recover", attempt=recovery, of=self.s.recover_max, delay=round(delay, 1),
+                                error=e.message[:300], continued=len(sent))
+                    await asyncio.sleep(delay)
+        except BridgeError as e:
+            trace(f"!! error {e.status}: {e.message}")
+            trace.event("error", status=e.status, message=e.message[:300])
+            if record is not None:
+                record["error"] = e.to_dict()
+            raise
+        finally:
+            if record is not None:
+                self.dump(record)
+
+    async def _attempt(self, prep: Prepared, first: "httpx.Response | asyncio.Future | None",
+                       record: dict | None, trace: Tracer, extra: list) -> AsyncIterator[tuple[str, Any]]:
+        """One try at the reply: corrective re-asks within it; raises BridgeError when it fails."""
+        messages = list(prep.upstream["messages"]) + extra
         streamed_text = False
         usage = None
         nudged = 0  # re-asks after a reply that promised an action without a tool call
@@ -2003,7 +2169,10 @@ class Bridge:
                     trace(f"-> upstream retry {attempt}/{self.s.max_retries}", messages[-1]["content"])
                     trace.event("retry", attempt=attempt, of=self.s.max_retries, reason=attempts[-2].get("error"))
                 started = time.monotonic()
-                response = first if attempt == 0 and first is not None else await self.open(payload, trace=trace)
+                if attempt == 0 and first is not None:
+                    response = await self._first_response(first, payload, trace)
+                else:
+                    response = await self.open(payload, trace=trace)
                 scanner = ReplyScanner(detect_calls=bool(prep.tools), tag=prep.tag, nonce=prep.nonce)
                 held: list[str] = []  # text of retry attempts, shown only if useful
                 raw: list[str] = []
@@ -2154,7 +2323,8 @@ class Bridge:
                     # "502" makes Pi retry the request (its own back-off), instead of stopping: the
                     # model usually gets it right on a fresh try.
                     raise BridgeError(502, f"upstream model error 502: its reply violates the tool protocol "
-                                           f"after {attempt + 1} tries: {e}", "bridge_protocol_error") from e
+                                           f"after {attempt + 1} tries: {e}",
+                                      "bridge_protocol_error" if e.retryable else "bridge_truncated") from e
                 said = _THINK_RE.sub("", "".join(raw)).strip()
                 if not calls and prep.tools and finish == "stop" and announces_action(said) \
                         and nudged < self.s.announced_retries and attempt < self.s.max_retries:
@@ -2188,17 +2358,26 @@ class Bridge:
                             said=None if calls else _said(raw))
                 yield "finish", "tool_calls" if calls else (finish or "stop")
                 return
-        except BridgeError as e:
-            trace(f"!! error {e.status}: {e.message}")
-            trace.event("error", status=e.status, message=e.message[:300])
-            if record is not None:
-                record["error"] = e.to_dict()
-            raise
         finally:
-            if first is not None and not first.is_closed:
+            if isinstance(first, asyncio.Future):
+                if not first.done():
+                    first.cancel()
+                elif not first.cancelled() and first.exception() is None and not first.result().is_closed:
+                    await first.result().aclose()
+            elif first is not None and not first.is_closed:
                 await first.aclose()
-            if record is not None:
-                self.dump(record)
+
+    async def _first_response(self, first: "httpx.Response | asyncio.Future", payload: dict,
+                              trace: Tracer) -> httpx.Response:
+        """The response chat() opened: already there, or still waiting for the router's headers."""
+        if isinstance(first, httpx.Response):
+            return first
+        try:
+            return await first
+        except RateLimitWait as e:  # a 429 came while the stream was already open: wait in it
+            trace(f"~~ rate limited for ~{e.delay:.0f}s: waiting inside the stream")
+            trace.event("wait_in_stream", seconds=round(e.delay, 1), reason=e.reason)
+            return await self.open(payload, trace=trace)
 
     def dump(self, record: dict) -> None:
         if not self.s.debug_dump_dir:
@@ -2391,9 +2570,27 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                     # Open upstream before answering so HTTP errors keep their status code. A longer
                     # rate-limit wait happens inside the stream instead, where pings keep the client
                     # connected; run() then opens the upstream request itself.
+                    # A router slow to answer at all: Pi gets its headers after PING_INTERVAL and is
+                    # kept connected with pings (it gives up on a request without headers after
+                    # httpIdleTimeoutMs, 5 min); run() waits for the router's headers then.
                     first = None
+                    opening = asyncio.ensure_future(
+                        bridge.open(prep.upstream, budget=settings.ping_interval, trace=trace))
                     try:
-                        first = await bridge.open(prep.upstream, budget=settings.ping_interval, trace=trace)
+                        done, _ = await asyncio.wait({opening}, timeout=settings.ping_interval or None)
+                        if done:
+                            error = opening.exception()
+                            if isinstance(error, BridgeError) and bridge.recoverable(error):
+                                first = opening      # run() takes the error and recovers, Pi gets no error
+                            else:
+                                first = opening.result()
+                        else:
+                            first = opening
+                            trace("~~ the router hasn't answered yet: waiting inside the stream")
+                            trace.event("headers_in_stream", seconds=settings.ping_interval)
+                    except asyncio.CancelledError:
+                        opening.cancel()
+                        raise
                     except RateLimitWait as e:
                         trace(f"~~ rate limited for ~{e.delay:.0f}s: waiting inside the stream")
                         trace.event("wait_in_stream", seconds=round(e.delay, 1), reason=e.reason)

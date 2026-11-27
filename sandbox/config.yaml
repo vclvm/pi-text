@@ -53,6 +53,14 @@ bridge:
   # RATE_LIMIT_MAX_RESET: 3600     # a 429 whose reset is further away is a quota: Pi gets it at once
   # RATE_LIMIT_RETRY_MAX: 20       # after a 429 the bridge tries again at least every 20 s, until it passes
   # REASONING_BUDGET: auto       # thinking without an answer near max_tokens: stopped, the model asked to save it and act
+  # Failures of the router or the model never reach Pi: the bridge keeps Pi connected (pings) and
+  # asks again after 5, 10, 20… s until it works; a reply cut midway is continued where it stopped.
+  # A model that stops sending counts too, even while the router sends keep-alives
+  # FIRST_TOKEN_TIMEOUT: 300    # seconds after the router's headers without the model's first token
+  # STALL_TIMEOUT: 120          # seconds without anything new once the model writes
+  # RECOVER: true               # false = such failures go to Pi, which retries a few times itself
+  # RECOVER_MAX: 0              # at most this many tries per request, 0 = until it works
+  # RECOVER_DELAY_MAX: 60       # the longest pause between two tries
   # ANNOUNCED_RETRIES: 1        # a reply that promises an action ("Now let me write the test:") but calls no tool: asked once to act
   # Request fields per model: the key is a model id or a glob (glm* = every id starting with glm), a
   # later entry wins. Sent unless Pi sets the field itself. The defaults are the sampling values the
@@ -283,8 +291,10 @@ images:
 # ============================================================================================= pi
 # The agent's image and container
 pi:
-  # Pi's npm package, optionally with a version: "@earendil-works/pi-coding-agent@1.5.0"
-  package: "@earendil-works/pi-coding-agent"
+  # Pi's npm package with its version. Without a version the image keeps the Pi of its first
+  # build (the step is cached): a new release arrives only when the version here changes, then
+  # `pibox up` rebuilds that step. Releases: https://www.npmjs.com/package/@earendil-works/pi-coding-agent
+  package: "@earendil-works/pi-coding-agent@1.6.1"
   # Debian packages installed into the agent's image: the tools it can use
   apt_packages: [bash, ca-certificates, curl, git, ripgrep, fd-find, jq, httpie, unzip, zip, less, procps,
                  build-essential, python3, python3-dev, python3-venv, python3-pip]

@@ -1519,3 +1519,147 @@ def test_protocol_failure_tells_pi_to_retry():
         r = client.post("/v1/chat/completions", json=tools_payload())
     message = r.json()["error"]["message"]
     assert r.status_code == 502 and "502" in message and "after 3 tries" in message
+
+
+# --------------------------------------------------------------------------- stalls, slow headers, agent reports
+
+class SlowStream(httpx.AsyncByteStream):
+    """Sends `first`, then only keep-alive comments (as routers do while their model hangs)."""
+
+    def __init__(self, first: bytes, beat: float = 0.05):
+        self.first, self.beat = first, beat
+
+    async def __aiter__(self):
+        yield self.first
+        while True:
+            await asyncio.sleep(self.beat)
+            yield b": keep-alive\n\n"
+
+
+def stream_response(body):
+    stream = body if isinstance(body, httpx.AsyncByteStream) else None
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          **({"stream": stream} if stream else {"content": body.encode()}))
+
+
+class ListRouter:
+    stream = True
+
+    def __init__(self, *responses):
+        self.responses, self.requests = list(responses), []
+
+    def __call__(self, request):
+        self.requests.append(json.loads(request.content))
+        return self.responses.pop(0)
+
+
+def test_model_silent_behind_router_keepalives_is_asked_again():
+    router = ListRouter(stream_response(SlowStream(b": ok\n\n")), stream_response(sse_body({"content": "Hello."})))
+    with make_client(router, first_token_timeout=0.3) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+        events = list(client.app.state.bridge.monitor.recent)
+    assert deltas(sse_events(r), "content") == "Hello." and len(router.requests) == 2
+    assert router.requests[0] == router.requests[1]          # the same request again
+    stall = next(e for e in events if e["kind"] == "stall")
+    assert stall["waiting_for"] == "first token" and stall["then"] == "resend"
+
+
+def test_stall_while_thinking_is_asked_again():
+    first = sse_body({"reasoning_content": "let me think"}, finish=None, done=False).encode()
+    router = ListRouter(stream_response(SlowStream(first)), stream_response(sse_body({"content": "Done."})))
+    with make_client(router, stall_timeout=0.3, first_token_timeout=5) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert deltas(sse_events(r), "content") == "Done." and len(router.requests) == 2
+
+
+def test_stall_after_text_gives_pi_a_retryable_error():
+    first = sse_body({"content": "Half a sen"}, finish=None, done=False).encode()
+    router = ListRouter(stream_response(SlowStream(first)))
+    with make_client(router, stall_timeout=0.3) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+        stall = next(e for e in client.app.state.bridge.monitor.recent if e["kind"] == "stall")
+    error = json.loads([l for l in r.text.splitlines() if l.startswith("data: {\"error")][-1][6:])["error"]
+    assert "stream was interrupted" in error["message"] and "STALL_TIMEOUT" in error["message"]
+    assert stall["then"] == "to_pi" and len(router.requests) == 1
+
+
+def test_stalls_end_in_a_retryable_error_after_the_resends():
+    router = ListRouter(*[stream_response(SlowStream(b": ok\n\n")) for _ in range(2)])
+    with make_client(router, first_token_timeout=0.2, upstream_resends=1) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert len(router.requests) == 2
+    assert "stream was interrupted" in r.text and "FIRST_TOKEN_TIMEOUT" in r.text
+
+
+def test_slow_router_headers_are_awaited_inside_the_stream():
+    async def router(request):
+        router.requests.append(request)
+        await asyncio.sleep(0.5)
+        return stream_response(sse_body({"content": "Late hello."}))
+    router.stream, router.requests = True, []
+    with make_client(router, ping_interval=0.1) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+        kinds = [e["kind"] for e in client.app.state.bridge.monitor.recent]
+    assert deltas(sse_events(r), "content") == "Late hello."
+    assert ": ping" in r.text and "headers_in_stream" in kinds
+
+
+
+def error_of(response):
+    lines = [l for l in response.text.splitlines() if l.startswith('data: {"error')]
+    return json.loads(lines[-1][6:])["error"] if lines else None
+
+
+def test_stall_after_text_is_continued_without_an_error_to_pi():
+    first = sse_body({"content": "Half a sen"}, finish=None, done=False).encode()
+    router = ListRouter(stream_response(SlowStream(first)), stream_response(sse_body({"content": "tence."})))
+    with make_client(router, stall_timeout=0.3, recover=True, recover_delay=0.05) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+        kinds = [e["kind"] for e in client.app.state.bridge.monitor.recent]
+    assert error_of(r) is None and deltas(sse_events(r), "content") == "Half a sentence."
+    again = router.requests[1]["messages"]
+    assert again[-2] == {"role": "assistant", "content": "Half a sen"}
+    assert again[-1]["role"] == "user" and "Continue it exactly where it stops" in again[-1]["content"]
+    assert "recover" in kinds and kinds[-1] != "error"
+
+
+def test_a_continuation_that_repeats_the_text_is_not_shown_twice():
+    first = sse_body({"content": "The answer is "}, finish=None, done=False).encode()
+    router = ListRouter(stream_response(SlowStream(first)),
+                        stream_response(sse_body({"content": "The ans"}, {"content": "wer is 42."})))
+    with make_client(router, stall_timeout=0.3, recover=True, recover_delay=0.05) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert deltas(sse_events(r), "content") == "The answer is 42."
+
+
+def test_router_errors_and_stalls_are_waited_out_while_pi_is_pinged():
+    router = ListRouter(httpx.Response(503, json={"error": {"message": "overloaded"}}),
+                        stream_response(SlowStream(b": ok\n\n")),
+                        httpx.Response(502, text="bad gateway"),
+                        stream_response(sse_body({"content": "Finally."})))
+    with make_client(router, first_token_timeout=0.2, upstream_resends=0, recover=True, recover_delay=0.05,
+                     ping_interval=0.05) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+        recovers = [e for e in client.app.state.bridge.monitor.recent if e["kind"] == "recover"]
+    assert r.status_code == 200 and error_of(r) is None
+    assert deltas(sse_events(r), "content") == "Finally." and len(router.requests) == 4
+    assert [e["attempt"] for e in recovers] == [1, 2, 3]
+    assert router.requests[0] == router.requests[3]          # the same request every time
+
+
+def test_lasting_errors_still_reach_pi():
+    router = ListRouter(httpx.Response(400, json={"error": {"message": "maximum context length is 32768 tokens"}}))
+    with make_client(router, recover=True, recover_delay=0.05) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert r.status_code == 400 and "maximum context" in r.text
+    router = ListRouter(httpx.Response(500, json={"error": {"message": "prompt is too long for this model"}}))
+    with make_client(router, recover=True, recover_delay=0.05) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert r.status_code == 500 and len(router.requests) == 1
+
+
+def test_recover_max_bounds_the_tries():
+    router = ListRouter(*[httpx.Response(503, json={"error": {"message": "overloaded"}}) for _ in range(3)])
+    with make_client(router, recover=True, recover_max=2, recover_delay=0.01) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload(stream=True))
+    assert len(router.requests) == 3 and "overloaded" in error_of(r)["message"]
