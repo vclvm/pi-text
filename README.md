@@ -11,8 +11,8 @@ Obsidian vault, and on nothing else:
 - Inside those limits it has a full toolchain: Java 17/21/25 with Maven and Gradle, Node.js, Python,
   and its own Docker engine for Docker Compose and Testcontainers. Dependencies and images come from
   your artifact repository.
-- Pi extensions ask before risky commands, keep file tools inside your folders and add read-only
-  web tools.
+- Pi extensions refuse any change to git (commit, push, merge, branch…; reading git is free), ask
+  before the few risky commands left, keep file tools inside your folders and add read-only web tools.
 
 You describe your environment in **one file**, `~/.pi-sandbox/config.yaml`; the `pibox` command
 generates every other configuration from it and runs the sandbox.

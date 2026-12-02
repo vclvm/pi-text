@@ -1,18 +1,19 @@
 /**
  * Sandbox guard (defense in depth, not a security boundary):
- *  - the one rule: ask only about what changes something git can't reset. Reading is free, in any
- *    tool and on any path. Changing files of the project is what the agent is there for.
+ *  - the rule: git is the user's. A command that changes a repository (commit, push, merge, rebase,
+ *    reset, branch, tag, stash, checkout, a write into .git…) is refused without a dialog, in every
+ *    mode. Reading git is free: log, show, diff, blame, branches, tags, remotes, fetch, clone.
+ *  - everything else runs without a question: the egress proxy decides what may leave the
+ *    container, and the container sees only the mounted folders. Still asking: a recursive delete of
+ *    work git doesn't hold, publishing (npm publish, mvn deploy, docker push), a write to the notes
+ *    that go into the system prompt, and text the guard can't look into (| sh, eval "$X"), which
+ *    could hide a git change.
  *  - write/edit may only touch paths inside PI_SANDBOX_ROOTS (folders separated by ":", default: the
- *    current directory), and not files that make other programs run code later: .git/hooks,
- *    .git/config, .obsidian (Obsidian settings and plugins)
- *  - bash commands need approval: PI_BASH_APPROVAL = "risky" (default) | "all" | "off".
- *    "risky" parses the command (pipes, &&, $(…), sh -c, xargs, find -exec…) and looks at what each
- *    part of it does, never at words in its arguments. It asks only when a part sends something out
- *    (git push, curl to another host, publishing), loses work git doesn't hold (rm -r, git reset
- *    --hard, git clean with uncommitted work in the way), drops history, changes the system, runs
- *    text it can't look into, or writes to a path known to be outside the project folders. A path
- *    it can't tell ($f in a loop) doesn't ask: the container's disk is read-only anyway, so what
- *    could be hit are the mounted folders, and a delete of such a path still asks.
+ *    current directory), and not .git or .obsidian
+ *  - bash commands: PI_BASH_APPROVAL = "risky" (default) | "all" | "off". "risky" parses the command
+ *    (pipes, &&, $(…), sh -c, xargs, find -exec…) and looks at what each part of it does, never at
+ *    words in its arguments; "all" asks before every command, "off" before none. Git changes are
+ *    refused in all three.
  *  - bash commands get a timeout of PI_BASH_TIMEOUT seconds (default 600) unless the model sets one,
  *    so a command that hangs (a network call that never answers) can't block the agent for ever
  *  - a new Markdown file in a project (not in the notes folder PI_NOTES_DIR) needs approval: notes
@@ -35,37 +36,73 @@ const TIMEOUT = Number(process.env.PI_BASH_TIMEOUT ?? "600");
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const NOTES_DIR = process.env.PI_NOTES_DIR && existsSync(process.env.PI_NOTES_DIR)
   ? realpathSync(process.env.PI_NOTES_DIR) : "";
-const PROTECTED = /(^|\/)(\.git\/(hooks|config)|\.obsidian)(\/|$)/;
+const GIT_DIR = /(^|\/)\.git(\/|$)/;
+const PROTECTED = /(^|\/)(\.git|\.obsidian)(\/|$)/;
 const PROMPT_NOTES = /(^|\/)(AGENTS\.md|current-task\.md|task-progress\.md|memory\.md|memory(\/[^/]+)?|\.memory(\/.*)?)$/;
 
-// ------------------------------------------------------------------ what makes a command risky
+// ------------------------------------------------------------------ git: reading is free, changing is refused
 
-const NETWORK = new Set(["curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp", "sftp",
-  "rsync", "ftp", "lftp", "http", "https", "xh", "aria2c", "gh", "glab"]);
-const SYSTEM = new Set(["sudo", "su", "doas", "chown", "chgrp", "chflags", "xattr", "setfacl", "osascript",
-  "security", "launchctl", "crontab", "defaults", "pmset", "networksetup", "tccutil", "systemctl",
-  "mount", "umount", "chroot", "mkfs", "shred"]);
+// Subcommands that only read the repository. fetch and clone get commits: they change no branch of
+// yours. Anything not here (and not read-only by its arguments below) is refused, aliases included.
+const GIT_READ = new Set(["status", "log", "show", "diff", "blame", "annotate", "shortlog", "whatchanged",
+  "describe", "name-rev", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "cat-file", "grep",
+  "show-ref", "show-branch", "for-each-ref", "merge-base", "range-diff", "cherry", "count-objects",
+  "verify-commit", "verify-tag", "verify-pack", "check-ignore", "check-attr", "check-mailmap",
+  "check-ref-format", "diff-tree", "diff-files", "diff-index", "var", "help", "version", "fsck",
+  "format-patch", "archive", "get-tar-commit-id", "merge-tree", "request-pull", "hash-object", "column",
+  "fetch", "clone", ""]);
+// `git -c key=value`: keys that make git run another program, even for a read.
+const GIT_RUNS = /^(alias\.|core\.(pager|sshcommand|hookspath|editor|fsmonitor|askpass)|pager\.|sequence\.editor|diff\.external|(diff|merge|filter)\.[^.]+\.|gpg\.|credential\.|uploadpack\.|receivepack\.|protocol\.|remote\.[^.]+\.(uploadpack|receivepack|vcs)|include)/i;
+// gh/glab: what only reads; anything else changes the remote repository (pr create, merge, comment…).
+const GH_READ = /^(status|search|(auth|repo|pr|mr|issue|run|ci|pipeline|release|workflow) (status|view|list|diff|checks|watch|clone|download))\b/;
+const PUBLISH = new Set(["publish", "unpublish", "deprecate", "owner"]);
+// Release tools commit, tag and push.
+const RELEASERS = new Set(["semantic-release", "standard-version", "release-it"]);
+
+/** Why this git command changes a repository; "" = it only reads. */
+function gitChange(args: string[]): string {
+  for (let k = 0; k < args.length && args[k].startsWith("-"); k++) {
+    if ((args[k] === "-c" || args[k] === "--config-env") && GIT_RUNS.test(args[k + 1] ?? "")) {
+      return `git ${args[k]} ${args[k + 1]}: makes git run another program`;
+    }
+  }
+  const { sub, rest } = gitSub(args);
+  const ops = rest.filter((a) => !a.startsWith("-"));
+  const has = (re: RegExp) => rest.some((a) => re.test(a));
+  let read = GIT_READ.has(sub);
+  switch (sub) {
+    case "fetch": read = !ops.some((o) => o.includes(":")) && !has(/^--update-head-ok$/); break;  // fetch x:main moves a branch
+    case "branch":
+      read = !has(/^(-[a-zA-Z]*[dDmMcCfu][a-zA-Z]*|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog))(=|$)/)
+        && (!ops.length || has(/^(-[a-zA-Z]*[lar][a-zA-Z]*|--(list|all|remotes|contains|no-contains|merged|no-merged|points-at|show-current))(=|$)/));
+      break;
+    case "tag":
+      read = !has(/^(-[a-zA-Z]*[dasmfFue][a-zA-Z]*|--(delete|annotate|sign|message|file|force|local-user|create-reflog|edit))(=|$)/)
+        && (!ops.length || has(/^(-[a-zA-Z]*[lnv][a-zA-Z0-9]*|--(list|verify|contains|no-contains|merged|no-merged|points-at))(=|$)/));
+      break;
+    case "remote": read = !ops.length || ["show", "get-url", "update"].includes(ops[0]); break;
+    case "config": read = has(/^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|get|list)$/)
+      || (ops.length === 1 && !has(/^(--unset|--unset-all|--add|--replace-all|--edit|-e|--rename-section|--remove-section)$/)); break;
+    case "stash": case "notes": read = ["list", "show"].includes(ops[0] ?? (sub === "notes" ? "list" : "")); break;
+    case "reflog": read = !ops.length || ["show", "exists"].includes(ops[0]); break;
+    case "worktree": case "sparse-checkout": read = ops[0] === "list"; break;
+    case "submodule": read = !ops.length || ["status", "summary"].includes(ops[0]); break;
+    case "bundle": read = ["create", "verify", "list-heads"].includes(ops[0]); break;
+    case "symbolic-ref": read = ops.length <= 1 && !has(/^(-d|--delete)$/); break;
+    case "lfs": read = ["ls-files", "status", "env", "version", "logs", "fetch"].includes(ops[0]); break;
+    case "apply": read = !has(/^(--index|--cached|-3|--3way|--intent-to-add)$/); break;   // patches the work tree only
+  }
+  return read ? "" : `git ${sub}${ops[0] && ["stash", "remote", "worktree", "submodule", "notes", "reflog"].includes(sub) ? ` ${ops[0]}` : ""}: changes the repository`;
+}
+
+// ------------------------------------------------------------------ the parser
+
+const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
-// What leaves the machine. Getting commits doesn't: fetch, pull, clone and submodule change nothing
-// git can't undo.
-const GIT_NETWORK = new Set(["push", "send-email"]);
-const LOCAL_URL = /^([a-z]+:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:\/]|$)/;
-const HTTP_CLIENTS = new Set(["curl", "wget", "http", "https", "xh"]);
-const GH_READ = /^(status|(pr|issue|repo|run|release|workflow) (view|list|status|diff|checks|watch))\b/;
-// The same programs as SYSTEM, asked to show something: <arguments> → it only reads.
-const SYSTEM_READS: Record<string, RegExp> = {
-  mount: /^$/, crontab: /^-l\b/, systemctl: /^(--\S+ )*(status|show|cat|list-\S+|is-\S+)\b/,
-  launchctl: /^(list|print\S*)\b/, defaults: /^(read\S*|domains|find)\b/, pmset: /^-g\b/,
-  networksetup: /^-(get|list)/, xattr: /^(-[lpx]+ |[^-])/,
-};
-const PUBLISH = new Set(["publish", "login", "adduser", "token", "owner", "unpublish", "deprecate", "logout"]);
-// Credentials: the Maven/npm/pip/Docker logins of the sandbox, Pi's sessions, the environment.
-const SECRETS = /(^|[\/~])\.(ssh|netrc|git-credentials|npmrc|pypirc|docker\/config\.json)\b|\.m2\/(settings[^\/]*|settings-security)\.xml|\.config\/pi-sandbox|\.pi\/agent|\/proc\/[^\/]+\/environ/;
 // Commands that write to their (non-option) arguments.
 const WRITERS = new Set(["cp", "mv", "install", "ln", "tee", "touch", "mkdir", "rm", "rmdir", "truncate",
   "chmod", "unlink"]);
 const WRAPPERS = new Set(["time", "nice", "nohup", "command", "builtin", "exec", "stdbuf", "ionice"]);
-const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"]);
 const SAFE_TARGETS = /^\/(dev\/(null|stdout|stderr|fd\/\d+|tty)$|tmp(\/|$)|var\/tmp(\/|$))/;
 
 const FOUND = "./found";            // what find -exec gets for {}: unknown until it runs
@@ -249,6 +286,11 @@ function core(words: string[]): string[] {
       continue;
     }
     if (name === "jdk" && /^\d+$/.test(w[1] ?? "")) { w = w.slice(2); continue; }   // `jdk 17 mvn test`
+    if (name === "npx" || name === "bunx") {                                        // `npx -y semantic-release`
+      w.shift();
+      while (w[0]?.startsWith("-")) { const o = w.shift()!; if (/^(-p|--package)$/.test(o)) w.shift(); }
+      continue;
+    }
     if (name === "xargs") {
       w.shift();
       while (w[0]?.startsWith("-")) { const o = w.shift()!; if (/^-[nIPdLsEa]$/.test(o)) w.shift(); }
@@ -271,25 +313,14 @@ const git = (from: string, ...args: string[]) => execFileSync("git",
   ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", from, ...args],
   { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-/** Is there work in `specs` that git doesn't hold? When git can't tell, there is. */
-function uncommitted(cwd: string | null, specs: string[], untracked = false): boolean {
-  if (cwd === null) return true;
-  try {
-    const lines = git(cwd, "status", "--porcelain", `--untracked-files=${untracked ? "all" : "no"}`, "--", ...specs);
-    return untracked ? /^\?\?/m.test(lines) : lines !== "";
-  } catch {
-    return true;
-  }
-}
-
-/** Can a recursive delete of `target` be undone? There is nothing to undo in /tmp or when it isn't
- *  there. Yes in the project's own notes folder, which is the agent's to keep, and in a git work tree
+/** Can a recursive delete of `target` be undone? There is nothing to undo in /tmp, outside the
+ *  mounted folders (the container's own disk) or when it isn't there. Yes in the project's own notes folder, which is the agent's to keep, and in a git work tree
  *  when nothing under it is uncommitted: git has all of it, and what it ignores (target/,
  *  node_modules/) gets built again. Never the whole work tree or notes folder, whatever git says:
  *  that is not a cleanup. */
 function undoable(target: string, cwd: string | null, roots: string[]): boolean {
   if (target === FOUND || target.includes("$") || (cwd === null && !isAbsolute(target))) return false;
-  if (!insideRoots(target, cwd, roots)) return false;
+  if (!insideRoots(target, cwd, roots)) return true;
   const glob = target.search(/[*?[]/);
   const base = glob < 0 ? target : target.slice(0, target.lastIndexOf("/", glob) + 1) || ".";
   const abs = canonical(resolve(cwd ?? "/", base), "/");
@@ -320,12 +351,14 @@ export function promptNote(target: string, notes: string = NOTES_DIR): boolean {
   return !!notes && inside(target, notes) && PROMPT_NOTES.test(relative(notes, target));
 }
 
-/** Why `command` needs approval in "risky" mode; empty = it doesn't. */
-export function riskReasons(command: string, roots: string[] = ROOTS, cwd: string = process.cwd(),
-                            notes: string = NOTES_DIR): string[] {
+export interface Verdict { deny: string[]; ask: string[] }
+
+/** What `command` does that is refused (it changes git) or asks (in "risky" mode). */
+export function assess(command: string, roots: string[] = ROOTS, cwd: string = process.cwd(),
+                       notes: string = NOTES_DIR): Verdict {
   const parsed = parseCommand(command);
-  if (!parsed) return ["the command can't be parsed (unbalanced quotes or parentheses)"];
-  const reasons = new Set<string>();
+  if (!parsed) return { deny: [], ask: ["the command can't be parsed (unbalanced quotes or parentheses)"] };
+  const deny = new Set<string>(), ask = new Set<string>();
   let dir: string | null = cwd;
   const queue = [...parsed];
   const vars = new Map<string, string>([["HOME", home]]);
@@ -337,19 +370,17 @@ export function riskReasons(command: string, roots: string[] = ROOTS, cwd: strin
   const known = (path: string) => substitute(path, vars);
   // Everything that writes comes through here: only what is really written counts, not any word
   // of the command.
-  const outside = (path: string) => {
+  const written = (path: string) => {
     const p = known(path);
     const abs = p.includes("$") || (dir === null && !isAbsolute(p)) ? p : canonical(resolve(dir ?? "/", p), "/");
     if (notes && !abs.includes("$") && promptNote(abs, notes)) {
-      reasons.add(`writes ${path}, which goes into the system prompt of later sessions`);
+      ask.add(`writes ${path}, which goes into the system prompt of later sessions`);
     }
-    if (SECRETS.test(p) || SECRETS.test(abs)) reasons.add("writes credentials or Pi's own files");
-    if (PROTECTED.test(abs)) reasons.add("writes .git/hooks, .git/config or .obsidian");
-    return !insideRoots(p, dir, roots);
+    if (GIT_DIR.test(p) || GIT_DIR.test(abs)) deny.add(`writes ${path}: .git is changed by the user only`);
   };
   while (queue.length) {
     const { words, writes } = queue.shift()!;
-    for (const target of writes) if (outside(target)) reasons.add(`writes outside the project folders (${target})`);
+    writes.forEach(written);
     const w = core(words);
     if (!w.length) {                                       // F=/some/path, for the commands after it
       for (const word of words) {
@@ -369,125 +400,93 @@ export function riskReasons(command: string, roots: string[] = ROOTS, cwd: strin
       if (dir) vars.set("PWD", dir); else vars.delete("PWD");
       continue;
     }
-    const urls = operands.filter((a) => /^[a-z]+:\/\/|^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(a));
-    const local = HTTP_CLIENTS.has(name) && urls.length > 0 && urls.every((u) => LOCAL_URL.test(u));
-    const ghRead = name === "gh" && (GH_READ.test(operands.slice(0, 2).join(" "))
-      || (sub === "api" && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a))));
-    if (NETWORK.has(name) && !local && !ghRead) reasons.add(`${name}: network access (web_fetch reads the web with your approval)`);
-    if (SYSTEM.has(name) && !SYSTEM_READS[name]?.test(args.join(" "))) reasons.add(`${name}: changes rights or the system`);
+    if (name === "git") {
+      const why = gitChange(args);
+      if (why) deny.add(why);
+    }
+    if (/^(gh|glab|hub)$/.test(name) && !(GH_READ.test(operands.slice(0, 2).join(" "))
+        || (sub === "api" && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a))))) {
+      deny.add(`${name} ${operands.slice(0, 2).join(" ")}: changes the remote repository`);
+    }
+    if (["npm", "pnpm", "yarn"].includes(name) && sub === "version" && !args.includes("--no-git-tag-version")) {
+      deny.add(`${name} version: commits and tags (--no-git-tag-version only changes package.json)`);
+    }
+    if (RELEASERS.has(name) || (name === "lerna" && /^(version|publish)$/.test(sub)) || (name === "cz" && sub === "bump")) {
+      deny.add(`${name}: commits, tags and pushes a release`);
+    }
+    if (/^(mvn|mvnw)$/.test(name) && args.some((a) => /^release:/.test(a))) deny.add(`${name} release: commits, tags and pushes`);
+    if (/^(gradle|gradlew)$/.test(name) && args.includes("release")) deny.add(`${name} release: commits, tags and pushes`);
     if (name === "eval") {
       const inner = args.join(" ").includes("$") ? null : parseCommand(args.join(" "));
-      if (inner) queue.push(...inner); else reasons.add("eval runs text it can't look into");
+      if (inner) queue.push(...inner); else ask.add("eval runs text it can't look into");
     }
     if (SHELLS.has(name) || name === "source" || name === ".") {
       const c = args.indexOf("-c");
       if (c >= 0 && args[c + 1] !== undefined) {
         const inner = parseCommand(args[c + 1]);
-        if (inner) queue.push(...inner); else reasons.add(`${name} -c with a command that can't be parsed`);
+        if (inner) queue.push(...inner); else ask.add(`${name} -c with a command that can't be parsed`);
       } else if (!operands.length) {
-        reasons.add(`${name} runs whatever comes from its input`);
+        ask.add(`${name} runs whatever comes from its input`);
       }
     }
     const recoverable = (paths: string[]) => paths.length > 0 && paths.every((p) => undoable(known(p), dir, roots));
     if (name === "rm" && args.some((a) => /^-[a-zA-Z]*[rR]/.test(a) || a === "--recursive") && !recoverable(operands)) {
-      reasons.add("rm -r: deletes recursively, and git can't bring all of it back");
-    }
-    if (name === "chmod" && args.some((a) => /^[ugoa]*[+=][rwxX]*[st]|^[1-7][0-7]{3}$/.test(a))) {
-      reasons.add("chmod with setuid/setgid/sticky bits");
+      ask.add("rm -r: deletes recursively, and git can't bring all of it back");
     }
     if (name === "find") {
       const start = args.slice(0, Math.max(0, args.findIndex((a) => /^[-(!]/.test(a))));
-      if (args.includes("-delete") && !recoverable(start)) reasons.add("find -delete: deletes files git can't bring back");
-      args.forEach((a, at) => {
-        if ((a.startsWith("-fprint") || a === "-fls") && outside(args[at + 1] ?? "")) {
-          reasons.add(`find writes outside the project folders (${args[at + 1]})`);
-        }
-      });
+      if (args.includes("-delete")) {
+        start.forEach(written);
+        if (!recoverable(start)) ask.add("find -delete: deletes files git can't bring back");
+      }
+      args.forEach((a, at) => { if (a.startsWith("-fprint") || a === "-fls") written(args[at + 1] ?? ""); });
       args.forEach((a, at) => {
         if (!["-exec", "-execdir", "-ok", "-okdir"].includes(a)) return;
         const end = args.findIndex((x, k) => k > at && (x === ";" || x === "+"));
-        queue.push({ words: args.slice(at + 1, end < 0 ? undefined : end).map((x) => x === "{}" ? "./found" : x), writes: [] });
+        queue.push({ words: args.slice(at + 1, end < 0 ? undefined : end).map((x) => x === "{}" ? FOUND : x), writes: [] });
       });
     }
-    if (name === "git") {
-      const g = gitSub(args);
-      const has = (re: RegExp) => g.rest.some((a) => re.test(a));
-      if (GIT_NETWORK.has(g.sub)) reasons.add(`git ${g.sub}: network access`);
-      if (g.sub === "remote" && has(/^(add|set-url|rm|remove|rename)$/)) {
-        reasons.add("git remote: changes or contacts a remote");
-      }
-      const values = g.rest.filter((a) => !a.startsWith("-"));
-      if (g.sub === "config" && !has(/^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|get|list)$/)
-          && (values.length !== 1 || has(/^(--unset|--unset-all|--add|--replace-all|--edit|-e|--rename-section|--remove-section)$/))) {
-        reasons.add("git config: changes git's configuration");
-      }
-      if (g.sub === "clone" && values.length > 1 && outside(values[values.length - 1])) {
-        reasons.add("git clone outside the project folders");
-      }
-      // These lose only what isn't committed, so with nothing uncommitted they lose nothing (clean -X
-      // takes ignored files only). A -C points git elsewhere: then we look nowhere and ask.
-      const here = args.includes("-C") || args.includes("--git-dir") ? null : dir;
-      const dash = g.rest.indexOf("--");
-      if (g.sub === "reset" && g.rest.includes("--hard") && uncommitted(here, [":/"])) {
-        reasons.add("git reset --hard: discards uncommitted changes");
-      }
-      if (g.sub === "clean" && !has(/^(-[a-zA-Z]*[nX][a-zA-Z]*|--dry-run)$/) && uncommitted(here, ["."], true)) {
-        reasons.add("git clean: deletes untracked files");
-      }
-      if (g.sub === "checkout" && has(/^(--|\.|-f|--force)$/)
-          && uncommitted(here, dash >= 0 && g.rest.length > dash + 1 ? g.rest.slice(dash + 1) : [":/"])) {
-        reasons.add("git checkout of files: discards uncommitted changes");
-      }
-      if (g.sub === "restore" && (!g.rest.includes("--staged") || has(/^(-W|--worktree)$/))) {
-        const paths = dash >= 0 ? g.rest.slice(dash + 1)
-          : g.rest.filter((a, at) => !a.startsWith("-") && !/^(-s|--source)$/.test(g.rest[at - 1] ?? ""));
-        if (uncommitted(here, paths.length ? paths : [":/"])) reasons.add("git restore: discards uncommitted changes");
-      }
-      if (g.sub === "stash" && /^(drop|clear)$/.test(g.rest[0] ?? "")) reasons.add(`git stash ${g.rest[0]}`);
-      if (g.sub === "branch" && (g.rest.includes("-D") || (has(/^(-d|--delete)$/) && has(/^(-f|--force)$/)))) {
-        reasons.add("git branch -D: deletes a branch");
-      }
-      if (["filter-branch", "filter-repo", "update-ref", "prune"].includes(g.sub)
-          || (g.sub === "reflog" && /^(expire|delete)$/.test(g.rest[0] ?? ""))) {
-        reasons.add(`git ${g.sub}: rewrites or drops history`);
-      }
-    }
     if (["npm", "pnpm", "yarn", "bun", "twine", "cargo"].includes(name) && PUBLISH.has(sub)) {
-      reasons.add(`${name} ${sub}: publishes or logs in`);
+      ask.add(`${name} ${sub}: publishes`);
     }
-    if (/^(mvn|mvnw|gradle|gradlew)$/.test(name) && args.some((a) => /^(deploy|publish\w*|release:\w+|[\w.-]+:deploy(-file)?)$/.test(a))) {
-      reasons.add(`${name}: deploys or publishes`);
+    if (/^(mvn|mvnw|gradle|gradlew)$/.test(name) && args.some((a) => /^(deploy|publish\w*|[\w.-]+:deploy(-file)?)$/.test(a))) {
+      ask.add(`${name}: deploys or publishes`);
     }
-    if (name === "docker" && /^(push|login)$/.test(sub)) reasons.add(`docker ${sub}`);
+    if (name === "docker" && sub === "push") ask.add("docker push: publishes an image");
     if (name === "dd") {
       const of = args.find((a) => a.startsWith("of="));
-      if (of && outside(of.slice(3))) reasons.add("dd writes outside the project folders");
+      if (of) written(of.slice(3));
     }
     if ((name === "sed" || name === "perl") && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"))) {
-      for (const a of operands.slice(1)) if (outside(a)) reasons.add(`${name} -i outside the project folders (${a})`);
+      operands.slice(1).forEach(written);
     }
     if (WRITERS.has(name)) {
       // cp, install and ln read their sources: only the last operand, or -t, is written.
       const into = args.find((a, at) => args[at - 1] === "-t" || args[at - 1] === "--target-directory")
         ?? args.find((a) => a.startsWith("--target-directory="))?.split("=")[1];
       const copies = ["cp", "install", "ln"].includes(name) && !(name === "install" && args.includes("-d"));
-      const written = name === "chmod" ? operands.slice(1)
+      const targets = name === "chmod" ? operands.slice(1)
         : !copies ? operands
         : into !== undefined ? [into]
         : operands.length > 1 ? operands.slice(-1) : ["."];
-      for (const t of written) if (outside(t)) reasons.add(`${name} outside the project folders (${t})`);
+      targets.forEach(written);
     }
     if (name === "tar" && args.some((a) => /^-?[a-zA-Z]*x/.test(a))) {
       const at = args.findIndex((a) => a === "-C" || a === "--directory");
-      if (at >= 0 && outside(args[at + 1] ?? "")) reasons.add("tar extracts outside the project folders");
+      if (at >= 0) written(args[at + 1] ?? "");
     }
     if (name === "unzip") {
       const at = args.indexOf("-d");
-      if (at >= 0 && outside(args[at + 1] ?? "")) reasons.add("unzip outside the project folders");
+      if (at >= 0) written(args[at + 1] ?? "");
     }
   }
-  return [...reasons];
+  return { deny: [...deny], ask: [...ask] };
 }
+
+/** Why `command` needs approval in "risky" mode; empty = it doesn't. */
+export const riskReasons = (...a: Parameters<typeof assess>) => assess(...a).ask;
+/** Why `command` is refused: it changes git; empty = it isn't. */
+export const denyReasons = (...a: Parameters<typeof assess>) => assess(...a).deny;
 
 /** Resolve symlinks of the longest existing prefix, so "./link/../../x" can't escape. */
 function canonical(path: string, cwd: string): string {
@@ -526,7 +525,7 @@ export default function (pi: ExtensionAPI) {
         return { block: true, reason: `Path "${path}" is outside ${ROOTS.join(", ")}` };
       }
       if (PROTECTED.test(target)) {
-        return { block: true, reason: `"${path}" is protected: hooks, git config and .obsidian are edited by the user only` };
+        return { block: true, reason: `"${path}" is protected: .git and .obsidian are changed by the user only` };
       }
       if (promptNote(target)) {
         return { block: true, reason: `"${path}" goes into the system prompt: only the user and the automatic memory update change it. Keep your own notes in notes/<task>.md` };
@@ -547,9 +546,14 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName !== "bash") return undefined;
     // A command that hangs (a network call that never answers) must not block the agent for ever.
     if (TIMEOUT > 0 && (typeof input.timeout !== "number" || input.timeout <= 0)) input.timeout = TIMEOUT;
-    if (MODE === "off") return undefined;
     const command = String(input.command ?? "");
-    const reasons = MODE === "all" ? [] : riskReasons(command, ROOTS, ctx.cwd);
+    const verdict = assess(command, ROOTS, ctx.cwd);
+    if (verdict.deny.length) {
+      return { block: true, reason: `Refused: ${verdict.deny.join("; ")}. Git is changed by the user only: `
+        + "leave the changes in the work tree and say what to commit. Reading git (log, show, diff, blame, branch, fetch) is free." };
+    }
+    if (MODE === "off") return undefined;
+    const reasons = MODE === "all" ? [] : verdict.ask;
     if (MODE !== "all" && !reasons.length) return undefined;
     if (approved.has(command)) return undefined;
     if (!ctx.hasUI) {

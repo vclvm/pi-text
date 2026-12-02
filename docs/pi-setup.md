@@ -27,7 +27,7 @@ setup (§6), daily use (§7), and how the sandbox is built (§8–10). Part III 
 
 | Part | Tested on | Result |
 |---|---|---|
-| Pi extensions `sandbox-guard.ts`, `web.ts` (§9) | Pi 1.5.0 through the pi-text bridge | Path guard keeps `write`/`edit` in the projects and the vault, reading is free; `write`/`edit` of `.git/hooks` and `.obsidian` refused; risky bash and unapproved web access are refused without a UI; `web_fetch` and `web_search` return real content; `jira_issue` reads a ticket through the proxy, which adds the token and goes on over HTTPS (tested with mitmproxy 12.3.1 and a stand-in Jira) |
+| Pi extensions `sandbox-guard.ts`, `web.ts` (§9) | Pi 1.5.0 through the pi-text bridge | Path guard keeps `write`/`edit` in the projects and the vault, reading is free; every git change (commit, push, branch, writes into `.git`…) refused, reading git free; `write`/`edit` of `.git` and `.obsidian` refused; risky bash and unapproved web access are refused without a UI; `web_fetch` and `web_search` return real content; `jira_issue` reads a ticket through the proxy, which adds the token and goes on over HTTPS (tested with mitmproxy 12.3.1 and a stand-in Jira) |
 | Egress policy `egress_policy.py` (§8.6) | mitmproxy 12.3.1 | GET/HEAD pass; POST/PUT, bodies, HTTP/1.1 upgrades, private and metadata IPs, other ports, denied hosts and raw TCP are refused; encrypted tunnels (CONNECT) are refused; allowed requests wait for approval except `egress.no_approval` hosts; an `egress.allow_private` host passes; allowed plain-HTTP requests are forwarded to an upstream HTTP proxy (`--mode upstream`), `network.upstream_no_proxy` hosts directly (the upstream proxy sees none of their requests); large downloads stream through; the journal records every decision |
 | `pibox` and the Compose stack (§6, §8) | zsh 5.9, yq 4.53, Docker Engine 29 + Compose 5 on Linux, against the real stack; `colima` a stand-in | `init` installs the components and the `config.yaml` template, links the command, keeps `config.yaml` on a second run and lists new template sections; `check` refuses placeholders; `setup` writes `.env`, `bridge.env`, `models.json` (two models with their own limits, reasoning and compat), the tools' settings and `colima.yaml`; `up` builds the images and starts bridge, proxy and the agent's engine (`privileged`), refuses stale generated files; `shell`, `log`, `review`, `down` work; `verify` passes: no route out, the Mac unreachable, tunnels and private addresses 403, POST 405, the bridge answers, projects and vault writable, `.obsidian` and extensions read-only, JDK 21 and 17, Maven, Gradle, Node, Python, the agent's Docker; the bridge container gets only its own settings |
 | Development toolchain (§8.4, §8.9, §8.10) | Docker Engine 29 on Linux; nginx in front of Maven Central, npm, PyPI and the Gradle plugin portal over plain HTTP, `registry:2` as Docker Hub mirror, a separate upstream proxy | JDK 17/21/25 (`jdk`), Maven 3.10 (`mvn test` on 17 and 25), Gradle 9.8 with a JDK 17 toolchain and `mavenCentral()` redirected by `init.gradle`, npm, pip in a venv, all through the generated settings (credentials with special characters included) and the proxy, the repository reached directly via `network.upstream_no_proxy`. The agent's engine (`privileged`): pulls through the mirror and from the HTTP registry, `docker compose up` + request to `docker:8088`, `docker build` with network in `RUN`, nested containers only GET through the proxy and no direct route, a Testcontainers Redis test passes. `sysbox` mode **not run here** |
@@ -1231,41 +1231,40 @@ the command line. pi-sandbox mounts them read-only into the auto-load folder of 
 
 Without a UI (`pi -p`), dialogs are impossible, so both extensions **refuse** anything that would need approval.
 
-### 9.2 `sandbox/extensions/sandbox-guard.ts`: ask only about what git can't reset
+### 9.2 `sandbox/extensions/sandbox-guard.ts`: git is the user's, everything else runs
 
 [sandbox/extensions/sandbox-guard.ts](../sandbox/extensions/sandbox-guard.ts). What it does:
-- **The rule:** it asks only about what changes something git can't reset. Reading is free, in any
-  tool and on any path, credentials included: the model sees what it reads, and so does the provider
-  behind it. Changing the project is what the agent is for.
+- **The rule:** the agent never changes git; you commit. Reading is free, in any tool and on any
+  path, git included: history, branches, tags, remotes, `fetch`, `clone`. Everything else (docker,
+  `curl` to Artifactory, `ssh`, writes outside the project) runs without a question: the egress proxy
+  decides what leaves the container, and the container sees only the mounted folders.
+- **Git changes are refused**, without a dialog and in every `bash_approval` mode. The model gets the
+  reason: leave the changes in the work tree and say what to commit. Refused: every `git` subcommand
+  that isn't read-only (`commit`, `add`, `push`, `pull`, `merge`, `rebase`, `reset`, `checkout`,
+  `switch`, `restore`, `clean`, `stash`, `cherry-pick`, creating or deleting a branch or tag,
+  `remote add`, `config` writes, `init`, aliases…), `git -c` with a key that runs a program
+  (`alias.*`, `core.pager`, `core.hooksPath`…), any write into `.git` (`echo > .git/refs/…`,
+  `rm .git/index.lock`, `write`/`edit` of a file in it), `gh`/`glab` commands that change the remote
+  (`pr create`, `pr merge`, `api -X POST`), and release tools that commit and tag (`npm version`
+  without `--no-git-tag-version`, `mvn release:*`, `gradle release`, `semantic-release`…). It looks
+  inside `sh -c "…"`, `$(…)`, `xargs`, `find -exec`, `cd x && …`.
 - **Path guard:** for `write` and `edit`, it resolves the target path, including symlinks, so
   `./link-to-home/.ssh` doesn't slip through. It blocks anything outside the folders in
-  `PI_SANDBOX_ROOTS` (your projects and the vault; `pibox` and `compose.yaml` set it, from `folders`).
-- **Protected files:** `write` and `edit` may not touch `.git/hooks`, `.git/config` or `.obsidian`
-  (§6.2). The model gets a clear reason instead of a cryptic error.
-- **Bash approval:** `extensions.bash_approval: risky` (the default; `PI_BASH_APPROVAL` in the agent's environment)
-  parses the command (pipes, `&&`, `$(…)`, `sh -c "…"`, `xargs`, `find -exec`, redirections) and
-  looks at what each part does, never at words in its arguments. It asks only when a part:
-  - sends something out (`git push`, `curl` to another host, `ssh`, `gh pr create`, `npm publish`,
-    `mvn deploy`, `docker push`);
-  - loses work git doesn't hold (`rm -r` and `find -delete` of uncommitted files; `git reset --hard`,
-    `git checkout -- …`, `git restore`, `git clean`, but only when there is uncommitted work they
-    would lose) or drops history (`git branch -D`, `git stash drop`, `git filter-repo`…);
-  - changes the system (`sudo`, `chown`, setuid `chmod`, `systemctl restart`…);
-  - writes to a path known to be outside your folders and `/tmp`, to the protected files, to
-    credentials, or to the notes that go into the system prompt (§7.2);
-  - runs text it can't look into (`… | sh`, `eval "$X"`).
+  `PI_SANDBOX_ROOTS` (your projects and the vault; `pibox` and `compose.yaml` set it, from `folders`),
+  and anything in `.git` or `.obsidian`.
+- **Bash approval:** `extensions.bash_approval: risky` (the default; `PI_BASH_APPROVAL` in the agent's
+  environment) parses the command and looks at what each part does, never at words in its arguments.
+  It asks only when a part:
+  - publishes (`npm publish`, `mvn deploy`, `docker push`);
+  - deletes recursively work git doesn't hold (`rm -r`, `find -delete` of uncommitted files). Files
+    git ignores count as rebuildable, so `rm -rf target` doesn't ask; the whole work tree
+    (`rm -rf .`) always asks; outside your folders nothing of yours can be lost;
+  - writes to the notes that go into the system prompt (§7.2);
+  - runs text it can't look into (`… | sh`, `eval "$X"`), which could hide a git change.
 
-  The dialog says which of these it is. Everything else runs without a question: anything that reads
-  (`cat ~/.m2/settings.xml`, `env`, `find . -not -path './.obsidian/*' | grep -v x`), `curl` to
-  localhost, read-only `gh`, every commit, rebase, merge, fetch, pull and clone into your folders.
-  Files git ignores count as rebuildable, so `rm -rf target` doesn't ask; a `.env` in an ignored
-  folder would go with it. The whole work tree (`rm -rf .`, `rm -rf *`) always asks. The project's
-  own notes folder is open, `rm -r` included. A path that can't be told (`"$f"` in a loop) doesn't
-  ask: the container's disk is read-only, so only mounted folders could be hit; deleting such a path
-  recursively does ask. Changes to a single uncommitted file (`rm a`, `> a`, `sed -i`) don't ask:
-  that is the agent's everyday work.
-  `all` asks before **every** command, and `off` keeps only the path guard. The rules are tested
-  in `sandbox/test/sandbox-guard.test.ts` (`node --experimental-strip-types --test sandbox/test/*.test.ts`).
+  `all` asks before **every** command, `off` before none; git changes are refused in both. The rules
+  are tested in `sandbox/test/sandbox-guard.test.ts`
+  (`node --experimental-strip-types --test sandbox/test/*.test.ts`).
 - **Bash timeout:** `extensions.bash_timeout: 600` (`PI_BASH_TIMEOUT`): a command the model gives no
   `timeout` of its own is stopped after that many seconds, so a server that never answers (Maven
   waiting for a repository behind a VPN) can't hold the agent for ever. The model sees the timeout and

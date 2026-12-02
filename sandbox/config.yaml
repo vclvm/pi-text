@@ -176,17 +176,16 @@ egress:
 # ===================================================================================== extensions
 # Pi extensions of the sandbox (docs/pi-setup.md §9).
 extensions:
-  # Which bash commands of the agent need your OK in Pi:
-  #   risky  only what changes something git can't reset: sending out (git push, curl to another
-  #          host, ssh, npm publish, mvn deploy, docker push), losing work git doesn't hold (rm -r,
-  #          git reset --hard, git clean… with uncommitted work in the way), dropping history
-  #          (git branch -D, git stash drop…), changing the system (sudo, chown…), writing to a path
-  #          known to be outside your folders and /tmp, to .git/hooks, .git/config, .obsidian,
-  #          credentials or the notes that go into the prompt, and text it can't look into
-  #          (| sh, eval "$X"). Reading never asks, whatever it reads, and neither does changing
-  #          the project: edits, commits, rebases, fetch, pull
+  # Which bash commands of the agent need your OK in Pi. In every mode, a command that changes git
+  # (commit, add, push, pull, merge, rebase, reset, checkout, branch, tag, stash, a write into .git,
+  # gh pr create, npm version…) is refused without asking; reading git (log, show, diff, blame,
+  # branches, tags, fetch, clone) is free.
+  #   risky  only publishing (npm publish, mvn deploy, docker push), a recursive delete of work git
+  #          doesn't hold, a write to the notes that go into the prompt, and text it can't look into
+  #          (| sh, eval "$X"), which could hide a git change. docker, curl, ssh and writes anywhere
+  #          don't ask: the egress proxy decides what leaves, and only your folders are mounted
   #   all    every command
-  #   off    none (the container's limits still apply)
+  #   off    none
   bash_approval: risky
   # Seconds after which a bash command of the agent is stopped, unless the model gives it its own
   # timeout: a command waiting for a server that never answers can't hold the agent for ever.
