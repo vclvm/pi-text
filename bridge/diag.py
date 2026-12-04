@@ -56,6 +56,26 @@ TURN_OVER = {  # why the agent's turn ended, after the bridge's finish check (FI
     "stopped": "asked whether the task is done, the model still made no tool call: tell it to go on",
     None: "the model answered without a tool call (FINISH_CHECK did not ask it; FINISH_CHECK: always does)",
 }
+BACKGROUND_NOTE = {
+    "project-memory": "Pi's project-context extension turns finished sessions into the project memory "
+                      "(.memory/pending). It is not the agent working; in Pi, /memory stop cancels it and "
+                      "/memory skip drops the sessions waiting for it",
+    None: "a request without tools is not an agent turn (Pi's compaction, a title, an extension's own "
+          "request): its answer never ends or continues the agent's work",
+}
+
+
+def background_purpose(e: dict) -> str | None:
+    """What a request outside the agent's turn is for; None for the agent's own requests."""
+    if e.get("purpose") == "project-memory":
+        return "project memory update"
+    if e.get("purpose"):
+        return f"background request ({e['purpose']})"
+    if e.get("tools") == 0:
+        return "request without tools"
+    return None
+
+
 PI_GIVES_UP = 120  # no new request this long after a failed one: Pi's back-off (maxAgentDelayMs 60 s) is over
 
 
@@ -141,6 +161,8 @@ class View:
         self.request_model: dict[str, str] = {}  # rid -> model
         self.stall_timeout = 0.0                 # the bridge's STALL_TIMEOUT, from /bridge/info
         self.last_output: dict[str, float] = {}  # rid -> when the model last sent something
+        self.background: dict[str, str] = {}     # rid -> what a request outside the agent's turn is for
+        self.background_ended: dict[str, str] = {}  # the same, for the summary of its end
 
     def c(self, kind: str, text: str) -> str:
         return f"\033[{COLORS[kind]}m{text}\033[0m" if self.color and COLORS[kind] else text
@@ -186,9 +208,18 @@ class View:
             return
         if k == "request":
             self.active[rid] = {"model": e.get("model"), "start": t, "phase": e.get("phase", "bridge"), "since": t}
+            why = background_purpose(e)
+            if why:
+                self.background[rid] = why
+                self.active[rid]["background"] = why
         elif k == "end":
             self.active.pop(rid, None)
-            self.last = {"t": t, "rid": rid, "outcome": e.get("outcome"), **self.outcome.pop(rid, {})}
+            outcome = self.outcome.pop(rid, {})
+            why = self.background.pop(rid, None)
+            if why is None:
+                self.last = {"t": t, "rid": rid, "outcome": e.get("outcome"), **outcome}
+            else:                                       # a background request says nothing about the agent
+                self.background_ended[rid] = why
         elif rid in self.active and e.get("phase") and e["phase"] != self.active[rid]["phase"]:
             self.active[rid].update(phase=e["phase"], since=t)
         if k == "done":
@@ -224,6 +255,8 @@ class View:
                         f" (asked again at {ago(self.stall_timeout)}, STALL_TIMEOUT)" if self.stall_timeout else "")
                 elif w.get("tail"):
                     more += f" | {'thinks' if w.get('now_writing') == 'reasoning' else 'writes'}: …{w['tail'][-90:]}"
+            if a.get("background"):
+                more = f" | {a['background']}, not the agent" + more
             parts.append(f"⏳ {rid} {WAITING.get(phase, phase)} {ago(phase_for)} "
                          f"(total {ago(now - a['start'])}, {a.get('model')}){more}")
             # Without a status line, remind every 15 s of a long wait.
@@ -285,6 +318,9 @@ class View:
                 text += f'\n  last input: "{e["last"]}"'
             if extra:
                 text += "\n  " + "; ".join(extra)
+            why = background_purpose(e)
+            if why:
+                text += f"\n  {why}: {BACKGROUND_NOTE.get(e.get('purpose'), BACKGROUND_NOTE[None])}"
             self.line(e, "request", text)
         elif k == "wait":
             if e.get("seconds", 0) >= 0.5:
@@ -510,8 +546,12 @@ class View:
         if pings:
             text += f"\n  {pings} keep-alive ping(s) sent to Pi while it waited"
         if e.get("outcome") == "client disconnected":
-            text += "\n  Pi closed the connection before the end (Esc, or its own timeout/abort)"
+            text += ("\n  Pi closed the connection before the end (Esc, quitting, or its own timeout/abort); "
+                     "the bridge dropped the request to the router with it, nothing more is generated for it")
         result = self.last if self.last and self.last.get("rid") == rid else {}
+        if rid in self.background_ended:
+            text += f"\n  {self.background_ended.pop(rid)} finished: Pi's agent is not affected by it"
+            result = {}
         if ok and result.get("finish") not in (None, "tool_calls"):
             text += (f"\n  ■ THE AGENT'S TURN IS OVER (finish={result['finish']}, no tool call): Pi stops and waits for "
                      f"you.\n    {TURN_OVER.get(result.get('checked'), TURN_OVER[None])}")

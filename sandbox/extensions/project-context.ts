@@ -12,13 +12,15 @@
  *    it into memory, once the session goes idle, on quitting, or at the next start if neither ran.
  *  - every prompt is kept too (lib/prompts.ts): current-prompt.txt while it runs, then history/.
  * `pibox task new` creates the task's files from the templates; `pibox task edit [rules]` opens them.
+ * The memory requests run in the background, apart from the agent: the footer shows one while it runs,
+ * the bridge's diag marks it (header X-Pi-Purpose), and /memory stops, skips or turns them off.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   DEFAULT_MEMORY_CHARS, gitHead, hashFile, memoryBlock, mergeSessions, progressPath, register,
-  report, savePending, staleness, topicNames, unmerged, type Ask, type Pending,
+  report, savePending, skipSessions, staleness, topicNames, unmerged, waitingSessions, type Ask, type Pending,
 } from "./lib/memory.ts";
 import { PromptLog } from "./lib/prompts.ts";
 
@@ -77,7 +79,7 @@ function asker(ctx: ExtensionContext, cancel: AbortSignal): Ask | null {
     const time = AbortSignal.timeout(MERGE_TIMEOUT_MS);
     const stream = registry.streamSimple(model, {
       systemPrompt, messages: [{ role: "user", content: user, timestamp: Date.now() }],
-    }, { signal: AbortSignal.any([cancel, time]) });
+    }, { signal: AbortSignal.any([cancel, time]), headers: { "X-Pi-Purpose": "project-memory" } });
     const reply = await stream.result();
     const text = reply.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
     const slow = time.aborted && !cancel.aborted;
@@ -119,6 +121,9 @@ export default function (pi: ExtensionAPI) {
   let merging: Promise<void> = Promise.resolve();
   let stale = "";                    // once per session: its own edits are no news to it
   let stop = new AbortController();  // for good: the session is over
+  let pass = new AbortController();  // the pass running now: /memory stop
+  let off = false;                   // /memory off: no more passes in this session
+  let running = false;
   let idle: NodeJS.Timeout | undefined;
   const prompts = new PromptLog(NOTES);
   let failed = false;                // the last attempt of the run ended in an error
@@ -140,17 +145,64 @@ export default function (pi: ExtensionAPI) {
     const say = notifier(ctx);
     const session = ctx.sessionManager.getSessionFile() ? ctx.sessionManager.getSessionId() : null;
     const fresh = ctx.sessionManager.getLeafId() === null, cwd = ctx.cwd;
+    const status = (text?: string) => {
+      if (!ctx.hasUI) return;
+      try { ctx.ui.setStatus("memory", text); } catch { /* the session was replaced meanwhile */ }
+    };
     merging = merging.then(async () => {
-      const ask = asker(ctx, stop.signal);
+      pass = new AbortController();
+      const ask = off ? null : asker(ctx, AbortSignal.any([stop.signal, pass.signal]));
       if (ask) {
-        const done = await mergeSessions(NOTES, session, MEMORY_CHARS, ask);
-        const news = report(done);
-        if (news) say(news.text, news.level);
-        if (atStart && done.interrupted && fresh) say("the last session of this task stopped midway: `pibox run -c` continues it");
+        running = true;
+        let n = 0;
+        try {
+          const done = await mergeSessions(NOTES, session, MEMORY_CHARS, ask, (p) => {
+            n++;
+            status(`📝 project memory: the model summarizes ${p.id === session ? "this session" : `session ${p.at.slice(0, 16).replace("T", " ")}`}` +
+              `${n > 1 ? ` (#${n})` : ""}: not the agent · /memory stop`);
+          });
+          const news = report(done);
+          if (news) say(news.text, news.level);
+          if (pass.signal.aborted && !stop.signal.aborted) say("project memory: stopped; those sessions wait for the next pass (/memory skip leaves them out)");
+          if (atStart && done.interrupted && fresh) say("the last session of this task stopped midway: `pibox run -c` continues it");
+        } finally {
+          running = false;
+          status(undefined);
+        }
       }
       if (atStart) stale = staleness(NOTES, cwd);
     }).catch((e) => say(`project memory: ${e instanceof Error ? e.message : e}`, "warning"));
   };
+
+  pi.registerCommand("memory", {
+    description: "project memory: status | stop (the update running now) | skip (leave the sessions so far out) | off | on",
+    getArgumentCompletions: (prefix) => ["stop", "skip", "off", "on", "status"]
+      .filter((a) => a.startsWith(prefix.trim())).map((a) => ({ value: a, label: a })),
+    handler: async (args, ctx) => {
+      const say = notifier(ctx);
+      const what = args.trim() || "status";
+      if (!remember) return say("project memory is off (memory_chars: 0)");
+      if (what === "stop" || what === "off" || what === "skip") {
+        if (what === "off") { off = true; clearTimeout(idle); }
+        const was = running;
+        pass.abort();
+        await Promise.race([merging, pause(LET_GO_MS)]);
+        if (what === "stop") return say(was ? "project memory: stopping the update" : "project memory: no update is running");
+        if (what === "off") {
+          return say("project memory: no more updates in this session; the sessions wait for the next start " +
+            "(/memory skip leaves them out, /memory on turns updates back on)");
+        }
+        const skipped = skipSessions(NOTES);
+        return say(skipped === null ? "project memory: an update still holds the lock, try again in a moment"
+          : `project memory: ${skipped} session${skipped === 1 ? "" : "s"} left out; the memory stays as it is`);
+      }
+      if (what === "on") { off = false; return say("project memory: updates on"); }
+      const waiting = waitingSessions(NOTES);
+      return say(`project memory: ${running ? "an update is running now (/memory stop); " : ""}` +
+        `${waiting} session${waiting === 1 ? "" : "s"} with work not in the memory yet; updates ${off ? "off" : "on"} ` +
+        `(after ${IDLE_MS / 60_000} min idle, on quitting, at the next start)`);
+    },
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     const say = notifier(ctx);
@@ -204,6 +256,7 @@ export default function (pi: ExtensionAPI) {
     flush(ctx.cwd);
     if (!remember) return;
     clearTimeout(idle);
+    if (off) return;
     idle = setTimeout(() => merge(ctx), IDLE_MS);
     idle.unref();
   });
@@ -212,7 +265,7 @@ export default function (pi: ExtensionAPI) {
     clearTimeout(idle);
     prompts.finish(false);                                       // quit in the middle of a run
     flush(ctx.cwd);
-    if (mine && event.reason === "quit" && unmerged(NOTES, mine)) {
+    if (mine && !off && event.reason === "quit" && unmerged(NOTES, mine)) {
       process.stderr.write("pi: updating the project memory… (Ctrl+C twice to quit without it)\n");
       const { skipped, forget } = userSkips();
       merge(ctx);

@@ -329,9 +329,39 @@ export function unmerged(notes: string, p: Pending): boolean {
   return !!jsonl && digest(jsonl, readState(notes).merged[p.id] ?? p.start).worthwhile;
 }
 
+/** Sessions with work that isn't in the memory yet: what the next pass would send to the model. */
+export function waitingSessions(notes: string): number {
+  return allPending(notes).filter((p) => unmerged(notes, p)).length;
+}
+
+/** Leave everything the sessions did so far out of the memory, without asking the model: what
+ *  deleting .memory/pending did by hand, but the files they rest on are still recorded. Later work of
+ *  a session still running counts as usual. null: a pass holds the lock, stop it first. */
+export function skipSessions(notes: string): number | null {
+  const release = lock(notes);
+  if (!release) return null;
+  try {
+    const state = readState(notes);
+    let skipped = 0;
+    for (const p of allPending(notes)) {
+      const jsonl = text(p.file);
+      const d = jsonl ? digest(jsonl, state.merged[p.id] ?? p.start) : null;
+      if (!d?.lastId) continue;
+      if (d.worthwhile) skipped++;
+      state.merged[p.id] = d.lastId;
+      delete state.attempts[p.id];
+    }
+    saveState(notes, state);
+    return skipped;
+  } finally {
+    release();
+  }
+}
+
 /** Merge every session with entries not merged yet, oldest first. Runs in one process at a time; the
  *  others find the lock and go on. A failure changes nothing: the session stays for the next start. */
-export async function mergeSessions(notes: string, current: string | null, limit: number, ask: Ask): Promise<Outcome> {
+export async function mergeSessions(notes: string, current: string | null, limit: number, ask: Ask,
+  asking: (session: Pending) => void = () => {}): Promise<Outcome> {
   const outcome: Outcome = { updated: 0, failed: [], lost: 0, interrupted: false };
   const release = lock(notes);
   if (!release) return outcome;
@@ -369,6 +399,7 @@ export async function mergeSessions(notes: string, current: string | null, limit
       const memoryBefore = text(memoryPath(notes));
       if (state.memorySha && state.memorySha !== sha(memoryBefore)) writeFileSync(join(dir(notes), "foreign-edit"), `${new Date().toISOString()}\n`);
       const progressBefore = where ? text(where.progress) : "";
+      asking(p);
       const answer = await ask(SYSTEM(limit, memoryBefore.length), asUser({
         memory: memoryBefore.replace(/<!--[\s\S]*?-->/g, "").trim(), topics: topicNames(notes), progress: progressBefore,
         task: where ? text(where.task) : "", digest: d.text,

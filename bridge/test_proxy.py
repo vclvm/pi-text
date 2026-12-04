@@ -1715,3 +1715,21 @@ def test_a_quoted_example_block_stays_text():
     with make_client(router) as client:
         r = client.post("/v1/chat/completions", json=tools_payload())
     assert len(router.requests) == 1 and "SESSION_NONCE" in r.json()["choices"][0]["message"]["content"]
+
+
+def test_background_requests_are_marked_and_do_not_end_the_agents_turn(capsys):
+    import diag
+    router = FakeRouter(lambda nonce: "<unchanged/>")
+    with make_client(router) as client:
+        payload = {"model": "m", "messages": [{"role": "user", "content": "summarize"}]}
+        r = client.post("/v1/chat/completions", json=payload, headers={"X-Pi-Purpose": "project-memory"})
+        events = monitor_events(client)
+    assert r.status_code == 200
+    assert events[0]["purpose"] == "project-memory" and events[0]["tools"] == 0
+    view = diag.View(color=False, tty=False)
+    for e in events:
+        view.show(e)
+    out = capsys.readouterr().out
+    assert "project memory update" in out and "/memory stop" in out
+    assert "THE AGENT'S TURN IS OVER" not in out
+    assert view.last is None  # the status line still speaks of the agent's last request

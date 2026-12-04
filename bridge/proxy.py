@@ -2604,7 +2604,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                         max_tokens=payload.get("max_completion_tokens", payload.get("max_tokens")),
                         kept_thinking=prep.kept_thinking, keep_thinking=keep_thinking_mode(settings, prep.model),
                         last=_last_user_text(messages), messages_hash=_messages_hash(messages),
-                        client=request.headers.get("user-agent", "")[:60])
+                        client=request.headers.get("user-agent", "")[:60],
+                        purpose=request.headers.get("x-pi-purpose", "")[:40] or None)
             handed_over = False
             try:
                 if payload.get("stream", False):

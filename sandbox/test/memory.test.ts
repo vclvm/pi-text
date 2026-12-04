@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   digest, hashFile, memoryBlock, memoryPath, mergeSessions, parseUpdate, progressPath, readState, register,
-  report, savePending, staleness, taskFiles, taskId, topicNames, unmerged, type Ask,
+  report, savePending, skipSessions, staleness, taskFiles, taskId, topicNames, unmerged, waitingSessions, type Ask,
 } from "../extensions/lib/memory.ts";
 import { section } from "../extensions/project-context.ts";
 
@@ -270,4 +270,34 @@ test("a continued session keeps its record", () => {
   first.files["/a"] = "h";
   savePending(notes, first);
   assert.deepEqual(register(notes, { id: "s1", file: "/s1", start: "9" }).files, { "/a": "h" });
+});
+
+test("skipSessions leaves the work so far out of the memory without asking the model", async () => {
+  const notes = folder();
+  session(notes, "s1", WORK);
+  session(notes, "s2", WORK);
+  assert.equal(waitingSessions(notes), 2);
+  assert.equal(skipSessions(notes), 2);
+  assert.equal(waitingSessions(notes), 0);
+  const seen: string[] = [];
+  const done = await mergeSessions(notes, null, LIMIT, answering("<unchanged/>", seen));
+  assert.equal(done.updated, 0);
+  assert.equal(seen.length, 0);
+  assert.equal(existsSync(memoryPath(notes)), false);
+});
+
+test("skipSessions refuses while a pass holds the lock", async () => {
+  const notes = folder();
+  session(notes, "s1", WORK);
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  const asked: string[] = [];
+  const pass = mergeSessions(notes, null, LIMIT, async () => { await held; return { text: "<unchanged/>", complete: true }; },
+    (p) => asked.push(p.id));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(asked, ["s1"]);
+  assert.equal(skipSessions(notes), null);
+  release();
+  await pass;
+  assert.equal(skipSessions(notes), 0);
 });

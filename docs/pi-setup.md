@@ -616,6 +616,15 @@ pibox run
   exploration read again costs more, because its output stays in the conversation as well.
   `extensions.memory_chars` sets the size of `memory.md` (0 turns all of this off). A session that
   ends before its task is replaced still counts: its progress goes to the archive of its own task.
+- **The memory requests are not the agent.** They run in the background, also while Pi sits idle and
+  right after it starts: Pi's footer shows `📝 project memory: …` while one runs, and `pibox diag`
+  marks it `project memory update` (Pi sends `X-Pi-Purpose: project-memory`); its `end ok` with no
+  tool call says nothing about the agent's work. In Pi, `/memory` tells what waits, `/memory stop`
+  cancels the update running now (the bridge drops its request to the router at once; the sessions
+  wait for the next pass), `/memory skip` leaves the work done so far out of the memory without
+  asking the model (what deleting `.memory/pending` used to do; after a session that went the wrong
+  way, so its progress doesn't steer the next one), `/memory off` / `on` turns the updates off for
+  this session.
 - **New session or `pibox run -c`?** New by default: for a new task, and for the next stage of the
   same one. It starts from the memory and the progress, with fresh file contents. `pibox run -c`
   is for work that stopped midway (a limit, a dropped connection, Ctrl+C), where the exact error
@@ -1434,6 +1443,7 @@ Repeat after upgrading macOS, Colima, Docker, mitmproxy or Pi. After the session
 | `pibox: the sandbox isn't running` | `pibox up` |
 | `the model you requested is unsupported` for a model that should exist | `pibox probe models` lists the models that really answer; use one, or set `MODEL_FALLBACKS` in `bridge` |
 | Pi shows "Working…" for many minutes, `pibox diag` says "Pi is running bash: …" | A command of the agent hangs (a `find ~`, Maven resolving something over the network, a request waiting in `pibox approve`). `pibox ps` shows it and how long it runs, `pibox ps kill PID` stops it; `pibox log` shows web requests waiting for approval |
+| Pi is idle, but diag shows requests ending `end ok` without tool calls | Background requests: diag marks them `project memory update` (or `request without tools`). They are not the agent; in Pi `/memory stop` cancels one, `/memory skip` drops what waits (§ project memory) |
 | Pi stops in the middle of a task, diag says `end ok` | The model answered without a tool call, which ends the agent's turn. With `FINISH_CHECK: always` (the default) the bridge first asks it whether the task is done; diag's `THE AGENT'S TURN IS OVER` says what came of it and shows the model's last words. "the model still made no tool call" means it insisted: tell it to go on, or name what is missing |
 | Pi stops in the middle of a task with an error | Failures of the router or the model never reach Pi: the bridge keeps Pi connected with pings and asks the model again until it answers, a model that stopped sending included (`FIRST_TOKEN_TIMEOUT`, `STALL_TIMEOUT`, `RECOVER` in [bridge/README.md](../bridge/README.md)). `pibox diag` shows each recovery. An error Pi does show is a lasting one (a refused key, a quota, a too long context): diag shows it too. Pi's version is `pi.package` in config.yaml |
 | An answer takes minutes and it is unclear why | Run `pibox diag` in a second terminal and repeat: each request ends with a split into rate limit / router headers / first token / writing |
