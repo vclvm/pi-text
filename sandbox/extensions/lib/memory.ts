@@ -20,7 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 
@@ -353,6 +353,43 @@ export function skipSessions(notes: string): number | null {
     }
     saveState(notes, state);
     return skipped;
+  } finally {
+    release();
+  }
+}
+
+/** A file name stamp like `date +%Y-%m-%d_%H-%M-%S` gives (what `pibox task new` uses), in local time. */
+export function stamp(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_` +
+    `${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}`;
+}
+
+/** What `pibox task new` does, for /task new: current-task.md and task-progress.md go to history/,
+ *  the task gets a new id (sessions of the old one still merge into its archive), and the template
+ *  (if given) becomes the new current-task.md; without it there is no current task, so the user's
+ *  messages are the task. The memory stays. null: a memory update holds the lock, stop it first. */
+export function newTask(notes: string, template: string | null, now = new Date()):
+  { archived: string | null; progress: string | null } | null {
+  const release = lock(notes);
+  if (!release) return null;
+  try {
+    for (const d of ["designs", "implemented", "reviews", "tests", "investigations", "context", "history"]) {
+      mkdirSync(join(notes, d), { recursive: true });
+    }
+    let ts = stamp(now);
+    for (let n = 1; existsSync(join(notes, "history", `${ts}_task.md`)) || existsSync(join(notes, "history", `${ts}_progress.md`)); n++) {
+      ts = `${stamp(now)}-${n}`;                        // twice within a second
+    }
+    const out = { archived: null as string | null, progress: null as string | null };
+    const task = join(notes, "current-task.md");
+    if (existsSync(task)) renameSync(task, out.archived = join(notes, "history", `${ts}_task.md`));
+    if (existsSync(progressPath(notes))) renameSync(progressPath(notes), out.progress = join(notes, "history", `${ts}_progress.md`));
+    const tasks = join(dir(notes), "tasks.tsv");
+    appendFileSync(tasks, `${taskId(notes)}\t${ts}\n`);
+    writeAtomic(join(dir(notes), "task-id"), `${ts}\n`);
+    if (template !== null) writeFileSync(task, template);
+    return out;
   } finally {
     release();
   }

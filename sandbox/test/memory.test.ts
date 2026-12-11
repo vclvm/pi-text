@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  digest, hashFile, memoryBlock, memoryPath, mergeSessions, parseUpdate, progressPath, readState, register,
+  digest, hashFile, memoryBlock, memoryPath, mergeSessions, newTask, parseUpdate, progressPath, readState, register,
   report, savePending, skipSessions, staleness, taskFiles, taskId, topicNames, unmerged, waitingSessions, type Ask,
 } from "../extensions/lib/memory.ts";
 import { section } from "../extensions/project-context.ts";
@@ -300,4 +300,35 @@ test("skipSessions refuses while a pass holds the lock", async () => {
   release();
   await pass;
   assert.equal(skipSessions(notes), 0);
+});
+
+test("newTask archives the task and its progress like pibox task new, and the old sessions merge into the archive", () => {
+  const notes = folder();
+  writeFileSync(join(notes, "current-task.md"), "# Task\nold task\n");
+  writeFileSync(progressPath(notes), "half done\n");
+  const old = taskId(notes);
+  const now = new Date(2026, 11, 11, 10, 44, 43);
+  const done = newTask(notes, "# Task\n<!-- goal -->\n", now)!;
+  assert.equal(done.archived, join(notes, "history", "2026-12-11_10-44-43_task.md"));
+  assert.equal(readFileSync(done.archived!, "utf8"), "# Task\nold task\n");
+  assert.equal(readFileSync(done.progress!, "utf8"), "half done\n");
+  assert.equal(readFileSync(join(notes, "current-task.md"), "utf8"), "# Task\n<!-- goal -->\n");
+  assert.ok(!existsSync(progressPath(notes)));
+  assert.equal(taskId(notes), "2026-12-11_10-44-43");
+  assert.deepEqual(taskFiles(notes, old), { task: done.archived, progress: done.progress });
+  for (const d of ["designs", "history", "reviews"]) assert.ok(existsSync(join(notes, d)), d);
+
+  const again = newTask(notes, null, now)!;           // the same second: its own name; no template: no task
+  assert.equal(again.archived, join(notes, "history", "2026-12-11_10-44-43-1_task.md"));
+  assert.equal(again.progress, null);
+  assert.ok(!existsSync(join(notes, "current-task.md")));
+  assert.deepEqual(taskFiles(notes, "2026-12-11_10-44-43")?.task, again.archived);
+});
+
+test("newTask waits for a memory update that holds the lock", () => {
+  const notes = folder();
+  writeFileSync(join(notes, "current-task.md"), "task\n");
+  mkdirSync(join(notes, ".memory", "merge.lock"), { recursive: true });
+  assert.equal(newTask(notes, null), null);
+  assert.ok(existsSync(join(notes, "current-task.md")));
 });

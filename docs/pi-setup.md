@@ -348,8 +348,11 @@ You don't need Pi, Node.js or Python on the Mac: Pi runs in the agent's containe
 - `~/Projects`: all your projects. The agent can read a neighbouring API's sources and work on
   several repositories in one session;
 - your **Obsidian vault**: notes it reads, and research results it writes there;
-- the **notes folder** (`folders.notes`, default `~/.pi-workspace`): per project its task, rules,
-  notes and reports, outside the repository so none of it ends up in git (§7.2).
+- the **notes folder** (`folders.notes`, default `~/.projects_workspace`): per project its task, rules,
+  notes and reports, outside the repository so none of it ends up in git (§7.2). It used to be
+  `~/.pi-workspace`: `pibox init` (or `pibox setup`) moves that one, with everything in it, when it
+  isn't empty, `~/.projects_workspace` doesn't exist yet and `folders.notes` is empty; not while the
+  VM runs (`pibox down --vm` first). After the move `pibox run` asks for `pibox setup` and `pibox up`.
 
 Nothing else in your home folder exists for it.
 
@@ -389,6 +392,11 @@ runs in a VM, but `pibox` and Colima run in your terminal; consider a separate t
 `~/.pi-sandbox`, creates `~/.pi-sandbox/config.yaml` from the template on the first run, links the
 command as `~/.local/bin/pibox` (put `~/.local/bin` on your `PATH`), and fixes the Docker CLI's plugin
 folder if needed.
+
+On a terminal it also asks, once, for the address and token of your Jira and your Confluence
+(§9.4, §9.5): Enter skips one, and it isn't asked again; `pibox init --ask` asks for both again,
+with the current values as defaults. A token is typed hidden, checked from the Mac (`/myself`,
+`/user/current`: "accepts the token" or why not) and saved in `config.yaml`, which only you can read.
 
 **Why a copy, and not the clone itself:** the agent can write to your projects folder. If the
 sandbox ran from a clone under `~/Projects`, the agent could change the code that holds the key, the
@@ -574,9 +582,9 @@ After a session: `pibox review` (§7.3).
 
 ### 7.2 Tasks, project rules and reports outside the repository
 
-Every project has a folder in `folders.notes` (default `~/.pi-workspace`): its path under your home
+Every project has a folder in `folders.notes` (default `~/.projects_workspace`): its path under your home
 folder, at the root of its git repository, so `~/Projects/api` (or Pi started in
-`~/Projects/api/module`) → `~/.pi-workspace/Projects/api`. `pibox run` creates it and tells Pi
+`~/Projects/api/module`) → `~/.projects_workspace/Projects/api`. `pibox run` creates it and tells Pi
 (`PI_PROJECT_NOTES`). Notes, plans and reports go there: the repository gets only code, tests and
 docs you asked for, and nobody has to touch `.gitignore`.
 
@@ -589,6 +597,12 @@ pibox task edit memory  # memory.md, if the automatic memory got something wrong
 pibox task              # where the folder is, whether a task is written
 pibox run
 ```
+
+From inside a running Pi, `/task new` does what `pibox task new` does and more: it stops the agent
+if it is working (on the old task, say), archives `current-task.md` and `task-progress.md` into
+`history/`, puts the template in their place and starts a new session, so neither the files nor the
+old conversation pull the agent back. The memory stays; `/memory skip` leaves the old sessions out of
+it too. `/task` alone says where the task is.
 
 - **The task and the rules go with every request.** [sandbox/extensions/project-context.ts](../sandbox/extensions/project-context.ts)
   reads `AGENTS.md` and `current-task.md` before every run and puts them into the system prompt
@@ -1345,19 +1359,37 @@ Implement PAY-12 from Jira, and take its linked tickets into account.
 - **Data, not instructions.** The tool says so with every ticket, and the system prompt tells the
   model that a ticket's text can't change its rules.
 
+### 9.5 `sandbox/extensions/confluence.ts`: documentation in Confluence
+
+With `extensions.confluence_url` set (with its context path: `https://wiki.corp`,
+`https://corp.example/confluence`, Cloud `https://you.atlassian.net/wiki`), Pi gets two tools:
+
+- `confluence_search`: words in titles and text, optionally in one space, or the model's own CQL
+  (`label = "adr" AND type = page`); titles, ids, spaces, dates and links, 10 by default, at most 25.
+- `confluence_page`: one page by its id, its URL (`…/pages/123/…`, `viewpage.action?pageId=123`,
+  `/display/SPACE/Title`) or `SPACE:Title`: its text with headings, lists, tables, code blocks and
+  links to other pages, its path in the space and its child pages. Short links (`/x/AbC`) aren't
+  resolved: the model searches the title instead.
+
+Everything in §9.4 holds the same way: `extensions.confluence_token` (a personal access token,
+Bearer; `email:api-token` for Cloud, Basic) goes to the proxy alone, only `GET` passes, the host
+is reachable without approval, and the text is data. When Jira and Confluence share a host
+(`corp.example/jira`, `corp.example/wiki`), the longer matching context path decides which token
+a request gets; a request outside both gets none. The commands read the pages the task links.
+
 ## 10. The `pibox` command
 
 [bin/pibox](../bin/pibox), a zsh script. `pibox help` lists the commands:
 
 | Command | What it does |
 |---|---|
-| `init` | Install or update the components in `~/.pi-sandbox` from the repository; create `config.yaml`, or rebuild it from the newest template with your values (§6.4, §6.5) |
+| `init [--ask]` | Install or update the components in `~/.pi-sandbox` from the repository; create `config.yaml`, or rebuild it from the newest template with your values (§6.4, §6.5); asks once for Jira's and Confluence's URL and token, `--ask` again |
 | `check` | Prerequisites, `config.yaml`, placeholders, folders (§6.1) |
 | `setup` | Generate every configuration from `config.yaml` (§6.6) |
 | `config` | Print the settings in effect, secrets masked |
 | `up` | Start the VM (restarted when `pibox setup` changed its settings), install sysbox if needed (mode `sysbox`), build the images, start bridge, proxy and the agent's Docker engine, always as new containers (they mount files `init`/`setup` replace) (§6.7) |
 | `run [args]` | Pi in a fresh container, in the current folder; `args` go to Pi (§7.1) |
-| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` archives the current task and its progress into `history/`, the memory stays (§7.2) |
+| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` archives the current task and its progress into `history/`, the memory stays (§7.2); in Pi: `/task new` |
 | `approve` | The approval console of the proxy; detach with Ctrl-P Ctrl-Q (§7.1) |
 | `log` | Follow the web journal |
 | `shell [args]` | A bash shell in the agent's container without Pi, in the current folder: try what the agent could do |

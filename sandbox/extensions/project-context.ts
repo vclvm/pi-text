@@ -12,6 +12,8 @@
  *    it into memory, once the session goes idle, on quitting, or at the next start if neither ran.
  *  - every prompt is kept too (lib/prompts.ts): current-prompt.txt while it runs, then history/.
  * `pibox task new` creates the task's files from the templates; `pibox task edit [rules]` opens them.
+ * From inside Pi, /task new does the same: it stops the agent, archives the task and its progress
+ * and starts a new session, so neither the files nor the conversation pull it back to the old task.
  * The memory requests run in the background, apart from the agent: the footer shows one while it runs,
  * the bridge's diag marks it (header X-Pi-Purpose), and /memory stops, skips or turns them off.
  */
@@ -20,7 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   DEFAULT_MEMORY_CHARS, gitHead, hashFile, memoryBlock, mergeSessions, progressPath, register,
-  report, savePending, skipSessions, staleness, topicNames, unmerged, waitingSessions, type Ask, type Pending,
+  newTask, report, savePending, skipSessions, staleness, topicNames, unmerged, waitingSessions, type Ask, type Pending,
 } from "./lib/memory.ts";
 import { PromptLog } from "./lib/prompts.ts";
 
@@ -33,6 +35,7 @@ const IDLE_MS = 120_000;            // a pause this long after a run: the work s
 const QUIT_WAIT_MS = 60_000;        // how long quitting waits for that; the next start does what is left
 const LET_GO_MS = 2_000;            // after cancelling: enough to release the lock
 const FILE_TOOLS = new Set(["read", "edit", "write"]);
+const TEMPLATES = process.env.PI_TASK_TEMPLATES || "/home/pi/.pi/agent/templates";   // compose.yaml mounts them
 
 /** The file's text without HTML comments, or "" if it has nothing but headings and empty bullets. */
 export function meaningful(text: string): string {
@@ -201,6 +204,45 @@ export default function (pi: ExtensionAPI) {
       return say(`project memory: ${running ? "an update is running now (/memory stop); " : ""}` +
         `${waiting} session${waiting === 1 ? "" : "s"} with work not in the memory yet; updates ${off ? "off" : "on"} ` +
         `(after ${IDLE_MS / 60_000} min idle, on quitting, at the next start)`);
+    },
+  });
+
+  pi.registerCommand("task", {
+    description: "the project's task: status | new (stop the agent, archive the task and its progress, start a new session)",
+    getArgumentCompletions: (prefix) => ["new", "status"]
+      .filter((a) => a.startsWith(prefix.trim())).map((a) => ({ value: a, label: a })),
+    handler: async (args, ctx) => {
+      const say = notifier(ctx);
+      const what = args.trim() || "status";
+      if (what === "status") {
+        const task = join(NOTES, "current-task.md");
+        return say(`project notes: ${NOTES}; ` +
+          `${!existsSync(task) ? "no current task (/task new)" : load("current-task.md") ? `current task: ${task}` : `current task not written yet: ${task}`}` +
+          `${existsSync(progressPath(NOTES)) ? `; progress: ${progressPath(NOTES)}` : ""}`);
+      }
+      if (what !== "new" && what !== "clear") return say("usage: /task [status|new]", "warning");
+      if (!ctx.isIdle()) {                    // the agent works on the old task: stop it first
+        ctx.abort();
+        await ctx.waitForIdle();
+      }
+      clearTimeout(idle);
+      pass.abort();                           // a memory update holds the lock while it runs
+      await Promise.race([merging, pause(LET_GO_MS)]);
+      flush(ctx.cwd);                         // what this session did goes into the old task's archive
+      let template: string | null = null;
+      try { template = readFileSync(join(TEMPLATES, "current-task.md"), "utf8"); } catch { /* no template: no task file */ }
+      const done = newTask(NOTES, template);
+      if (!done) return say("a memory update still holds the lock, try /task new again in a moment", "warning");
+      const archived = done.archived ? `archived: ${done.archived}` : "there was no current task";
+      const next = template !== null ? `new task: ${join(NOTES, "current-task.md")} (pibox task edit)`
+        : "no current task now: your messages are the task";
+      const told = `${archived}; ${next}`;
+      // The old ctx is stale once the session is replaced: the new one tells the user.
+      const result = await ctx.newSession({
+        withSession: async (fresh) => notifier(fresh)(`${told}; a new session started ` +
+          "(the memory stays; /memory skip leaves the old sessions out of it)"),
+      });
+      if (result.cancelled) say(`${told}; this conversation goes on: /new leaves it`);
     },
   });
 

@@ -7,7 +7,7 @@ The current task decides what to work on and how; where it says anything differe
 defaults below, the task wins. This command only sets the kind of work and the result expected.
 If the task names Jira tickets (ABC-123) or says to take something from Jira, and the `jira_issue`
 tool is there, read them first, with `linked: true` when the task points at related tickets: they
-are part of the task.
+are part of the task. Confluence pages the task links: read them with `confluence_page`, if it is there.
 If there is a design for it in `designs/` of the notes folder, follow the latest one.
 
 1. Read the code the task touches, starting from the most relevant files.

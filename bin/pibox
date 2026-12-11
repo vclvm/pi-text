@@ -40,8 +40,9 @@ usage() {
   print "pibox <command>      (settings: $CONFIG)
 
 Install and configure:
-  init           install or update ~/.pi-sandbox from the repository; creates config.yaml, or
-                 rebuilds it from the newest template keeping the values you changed
+  init [--ask]   install or update ~/.pi-sandbox from the repository; creates config.yaml, or
+                 rebuilds it from the newest template keeping the values you changed; asks once
+                 for Jira's and Confluence's URL and token (read-only), --ask: again
   check          check the prerequisites and config.yaml
   setup          (re)generate every configuration from config.yaml
   config         show the settings in effect (secrets masked)
@@ -86,6 +87,7 @@ COMPONENTS=(compose.yaml Dockerfile.pi addons extensions agent/settings.json age
 BRIDGE_FILES=(Dockerfile proxy.py probe.py diag.py requirements.txt pi-trace.py nettest.py)
 
 cmd_init() {
+  [[ "${1:-}" == (|--ask) ]] || die "usage: pibox init [--ask]"
   local src="${SELF:h:h}" f
   [[ -d "$src/sandbox" && -d "$src/bridge" ]] || src="$(cat "$SB/.source" 2>/dev/null || true)"
   [[ -n "$src" && -d "$src/sandbox" && -d "$src/bridge" ]] ||
@@ -95,7 +97,7 @@ cmd_init() {
   # Run the repository's pibox, not this (maybe older, installed) copy: the new template must be
   # merged and checked by the rules that come with it.
   if [[ "$SELF" != "${src:A}/bin/pibox" && -z "${PIBOX_INIT_FROM_SOURCE:-}" ]]; then
-    PIBOX_INIT_FROM_SOURCE=1 exec zsh "$src/bin/pibox" init
+    PIBOX_INIT_FROM_SOURCE=1 exec zsh "$src/bin/pibox" init "$@"
   fi
 
   local -a gone=()                          # check everything first: never install half of it
@@ -115,6 +117,10 @@ cmd_init() {
 
   local existed=0; [[ -e "$CONFIG" ]] && existed=1
   update_config "$src/sandbox/config.yaml"
+  ask_services "${1:-}"
+  if [[ -z "$(yq '.folders.notes // ""' "$CONFIG")" ]]; then      # only the default folder moves
+    move_notes "$(yq '.vm.profile // "pi"' "$CONFIG")" || true
+  fi
   if (( existed )); then                    # the values themselves; placeholders and folders: pibox check
     ( load_config ) >/dev/null && print "the settings in $CONFIG are valid" ||
       print -u2 "pibox: fix the settings above in $CONFIG, then run pibox setup"
@@ -127,6 +133,79 @@ cmd_init() {
   (( on_path )) || print "add ~/.local/bin to your PATH, then pibox works from any folder"
   ok() { : }; miss() { warn "$*" }            # init only reports problems; pibox check lists everything
   docker_tools
+}
+
+# The notes folder's default was ~/.pi-workspace, now ~/.projects_workspace. move_notes <VM profile>
+# moves the old one with every project's task, memory and history in it, if it has anything, the
+# new one isn't there yet and folders.notes doesn't name a folder of its own. Not while the VM runs:
+# it shares the folder with the containers. 0 = moved; 1 = not (nothing to move, or said why).
+move_notes() {
+  local old="$HOME/.pi-workspace" new="$HOME/.projects_workspace"
+  [[ -d "$old" && ! -e "$new" ]] || return 1
+  if [[ -z "$(ls -A "$old" 2>/dev/null)" ]]; then rmdir "$old" 2>/dev/null || true; return 1; fi
+  if have colima && colima status -p "$1" >/dev/null 2>&1; then
+    warn "the notes folder is now ~/.projects_workspace, but the VM is running and shares ~/.pi-workspace with the containers: pibox down --vm, then pibox init (or pibox setup) moves it; until then ~/.pi-workspace stays in use"
+    return 1
+  fi
+  mv "$old" "$new"
+  touch "$CONFIG"                            # the generated files still name the old folder: pibox run asks for setup
+  print -r -- "moved the notes folder with the projects' tasks, memory and history: ~/.pi-workspace → ~/.projects_workspace"
+}
+
+# Jira's and Confluence's address and token, asked once on a terminal (a skipped one is remembered in
+# .asked; --ask asks again, the current values as defaults). They go into config.yaml (only you can
+# read it); pibox setup hands the tokens to the filtering proxy alone.
+ask_services() {
+  local again=$1 asked="$SB/.asked" name label url tok in example endpoint mac code
+  [[ -t 0 && -t 1 ]] || return 0
+  for name in jira confluence; do
+    url=$(yq ".extensions.${name}_url // \"\"" "$CONFIG"); tok=$(yq ".extensions.${name}_token // \"\"" "$CONFIG")
+    if [[ -z "$again" ]]; then
+      [[ -n "$url" ]] && continue
+      [[ -f "$asked" ]] && grep -qx "$name" "$asked" && continue
+    fi
+    case $name in
+      jira)       label=Jira       example="https://jira.corp, https://corp.example/jira"   endpoint=/rest/api/2/myself ;;
+      confluence) label=Confluence example="https://wiki.corp, https://you.atlassian.net/wiki" endpoint=/rest/api/user/current ;;
+    esac
+    print -r -- ""
+    print -r -- "$label for the agent, read-only (the proxy lets only GET through and keeps the token)."
+    while true; do
+      local keep="Enter = none"; [[ -n "$url" ]] && keep="Enter = keep $url, - = none"
+      in=""; read -r "in?$label URL, e.g. $example ($keep): " || in=""
+      [[ -z "$in" ]] && in=$url
+      [[ "$in" == - ]] && in=""
+      while [[ "$in" == */ ]]; do in=${in%/}; done
+      [[ -z "$in" || "$in" =~ '^https?://[^/[:space:]]+' ]] && break
+      print -r -- "  a URL starting with http:// or https://, please"
+    done
+    url=$in
+    if [[ -z "$url" ]]; then
+      tok=""
+      print -r -- "$name" >>"$asked"
+    else
+      in=""; read -rs "in?$label token: a personal access token, or email:api-token for Cloud (hidden; ${tok:+Enter = keep the current one, - = none}${tok:-Enter = anonymous}): " || in=""
+      print
+      [[ -n "$in" ]] && tok=$in
+      [[ "$in" == - ]] && tok=""
+      [[ -z "$tok" || "$url" == https://* ]] || warn "$url is http://: the token would go over the network unencrypted"
+      if [[ -n "$tok" ]] && have curl; then      # from this Mac, through its proxy if there is one
+        mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
+        local auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
+        code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' ${mac:+-x http://127.0.0.1:$mac} \
+          -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url$endpoint" 2>/dev/null) || true
+        case $code in
+          200)     print -r -- "  $label accepts the token" ;;
+          401)     warn "$label refused the token (401): check it, then pibox init --ask" ;;
+          403)     warn "$label answered 403: the token works but may not read this, or a login page is in the way" ;;
+          *)       print -r -- "  couldn't check the token from this Mac (${code:-no answer}${code:+ from $url$endpoint}); pibox setup and the agent will tell" ;;
+        esac
+      fi
+    fi
+    (umask 077; U="$url" T="$tok" yq -i ".extensions.${name}_url = strenv(U) | .extensions.${name}_token = strenv(T)" "$CONFIG")
+    chmod 600 "$CONFIG"
+    print -r -- "  saved in $CONFIG: extensions.${name}_url${tok:+, extensions.${name}_token}"
+  done
 }
 
 # config.yaml is rebuilt from the newest template on every init, so new settings and their explanations
@@ -416,6 +495,7 @@ typeset -A SETTING=(
   extensions.bash_timeout PI_BASH_TIMEOUT        extensions.memory_chars PI_MEMORY_CHARS
   extensions.searxng WEB_SEARCH_SEARXNG          extensions.fetch_max_chars WEB_FETCH_MAX_CHARS
   extensions.jira_url JIRA_URL                   extensions.jira_token JIRA_TOKEN
+  extensions.confluence_url CONFLUENCE_URL       extensions.confluence_token CONFLUENCE_TOKEN
   repository.apt_sources APT_SOURCES_FILE
   repository.maven_settings MAVEN_SETTINGS_FILE  repository.npmrc NPMRC_FILE
   repository.docker_daemon DOCKER_DAEMON_FILE    repository.pip_conf PIP_CONF_FILE
@@ -450,12 +530,12 @@ load_config() {                             # defaults, then config.yaml on top
   have yq || die "yq not found: brew install yq"
   # set -a exports them, so docker compose sees the same values. The agent gets a clean environment.
   set -a
-  PROJECTS_DIR="" VAULT_DIR="" NOTES_DIR="$HOME/.pi-workspace"
+  PROJECTS_DIR="" VAULT_DIR="" NOTES_DIR="$HOME/.projects_workspace" OLD_NOTES=0
   CA_CERTS=""
   BRIDGE_PORT=8789 PROXY_PORT=8080 SANDBOX_SUBNET=172.30.0.0/24 MAC_PROXY_PORT="" UPSTREAM_NO_PROXY=""
   EGRESS_ALLOW_PRIVATE="" EGRESS_NO_APPROVAL="" EGRESS_ALLOW_ONLY="" EGRESS_DENY="" EGRESS_PORTS=80,443
   PI_BASH_APPROVAL=risky PI_BASH_TIMEOUT=600 PI_MEMORY_CHARS=20000 PI_WEB_PLAIN_HTTP=1 WEB_SEARCH_SEARXNG="" WEB_FETCH_MAX_CHARS=20000
-  JIRA_URL="" JIRA_TOKEN=""
+  JIRA_URL="" JIRA_TOKEN="" CONFLUENCE_URL="" CONFLUENCE_TOKEN=""
   APT_SOURCES_FILE=""
   # Taken from your files by pibox setup: npm's and pip's index (also for building the images), the
   # Maven wrapper's repository and login.
@@ -553,7 +633,12 @@ load_config() {                             # defaults, then config.yaml on top
 
   [[ -n "$PROJECTS_DIR" ]] || bad folders "projects is missing: the absolute path of your projects folder"
   [[ -n "$VAULT_DIR" ]] || bad folders "vault is missing: the absolute path of your Obsidian vault"
-  [[ "$NOTES_DIR" == /* ]] || bad folders.notes "must be an absolute path (empty: ~/.pi-workspace)"
+  [[ "$NOTES_DIR" == /* ]] || bad folders.notes "must be an absolute path (empty: ~/.projects_workspace)"
+  # The default used to be ~/.pi-workspace: while it is there and the new one isn't, it stays in use;
+  # pibox init and pibox setup move it (move_notes)
+  if [[ "$NOTES_DIR" == "$HOME/.projects_workspace" && ! -e "$NOTES_DIR" && -d "$HOME/.pi-workspace" ]]; then
+    NOTES_DIR="$HOME/.pi-workspace" OLD_NOTES=1
+  fi
   typeset -g PROJECTS="${PROJECTS_DIR:A}" VAULT="${VAULT_DIR:A}" NOTES="${NOTES_DIR:A}"
   check_models
   if (( $#CFG_ERRORS )); then
@@ -606,7 +691,7 @@ typeset -A CHECK=(
   extensions.bash_approval 'one of:risky all off'                             extensions.web_plain_http bool
   extensions.bash_timeout int           extensions.memory_chars int
   extensions.searxng url                extensions.fetch_max_chars int
-  extensions.jira_url url
+  extensions.jira_url url               extensions.confluence_url url
   repository.apt_sources file           repository.maven_settings file        repository.npmrc file
   repository.docker_daemon file         repository.pip_conf file             repository.docker_config file
   pi.apt_packages list                  pi.java_default 'one of:17 21 25'     pi.memory size
@@ -756,12 +841,16 @@ cmd_setup() {
   [[ -f "$SB/compose.yaml" ]] || die "components missing in $SB: run <path-to-pi-text>/bin/pibox init"
   installed_current
   check_config
+  if (( OLD_NOTES )) && move_notes "$VM_PROFILE"; then    # see load_config
+    NOTES_DIR="$HOME/.projects_workspace" OLD_NOTES=0; NOTES="${NOTES_DIR:A}"
+  fi
   ca_certs
   apt_sources
   tooling "$SB/generated/c" proxy "$PROXY_PORT" /opt/jdk                      # Maven, Gradle, npm, pip, Docker
   image_names
   repo_hosts "$SB/generated/c"
-  jira_host
+  service_host jira "$JIRA_URL" "$JIRA_TOKEN"
+  service_host confluence "$CONFLUENCE_URL" "$CONFLUENCE_TOKEN"
   client_docker_config
   dns_hosts
   for v in ${(ou)SETTING} EGRESS_TUNNEL NPM_REGISTRY MVNW_REPOURL MVNW_USERNAME MVNW_PASSWORD UPSTREAM_PROXY SANDBOX_PROXY_IP DIND_RUNTIME DIND_PRIVILEGED PI_DOCKER_HOST COMPOSE_PROFILES; do
@@ -1452,16 +1541,17 @@ repo_hosts() {                              # repo_hosts <dir>: the repositories
   print "repositories, reachable without asking you, also over HTTPS (egress): ${(j:, :)hosts}${ports:+; ports ${(j:, :)ports}}"
 }
 
-jira_host() {                               # Jira: reachable without asking you, also in your network
-  [[ -n "$JIRA_URL" ]] || return 0
-  local h=${${${JIRA_URL#*://}%%/*}##*@} port; local -aU l
+service_host() {                            # service_host <name> <url> <token>: Jira, Confluence
+  local name=$1 url=$2 token=$3              # reachable without asking you, also in your network
+  [[ -n "$url" ]] || return 0
+  local h=${${${url#*://}%%/*}##*@} port; local -aU l
   port=${h##*:}; h=${h%%:*}; [[ "$port" == <-> ]] || port=""
   l=(${(s:,:)EGRESS_NO_APPROVAL} $h);   EGRESS_NO_APPROVAL=${(j:,:)l}
   l=(${(s:,:)EGRESS_ALLOW_PRIVATE} $h); EGRESS_ALLOW_PRIVATE=${(j:,:)l}
   l=(${(s:,:)EGRESS_PORTS} 80 $port);   EGRESS_PORTS=${(j:,:)l}   # the agent asks for http://, the proxy goes on
-  print -r -- "jira: $h reachable without asking you (egress), read-only; ${JIRA_TOKEN:+the proxy adds the token, the agent never sees it}${JIRA_TOKEN:-no token: only what Jira shows anonymously}"
-  [[ -z "$JIRA_TOKEN" || "$JIRA_URL" == https://* ]] ||
-    warn "extensions.jira_url is http://: the Jira token goes over the network unencrypted"
+  print -r -- "$name: $h reachable without asking you (egress), read-only; ${token:+the proxy adds the token, the agent never sees it}${token:-no token: only what it shows anonymously}"
+  [[ -z "$token" || "$url" == https://* ]] ||
+    warn "extensions.${name}_url is http://: the $name token goes over the network unencrypted"
 }
 
 tooling() {                                 # tooling <dir> <proxy host> <proxy port> <jdk dir or "">
@@ -1596,7 +1686,7 @@ proxy = http://$ph:$pp" > "$dir/pip.conf"
 cmd="${1:-help}"; (( $# )) && shift
 case "$cmd" in
   help|-h|--help) usage; exit 0 ;;
-  init)           cmd_init; exit 0 ;;
+  init)           cmd_init "$@"; exit 0 ;;
   check)          cmd_check && exit 0 || exit 1 ;;     # 1: something is missing (listed above)
 esac
 

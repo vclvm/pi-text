@@ -26,6 +26,9 @@ A plain request with "X-Pibox-Https: 1" (the agent's web tools, for an https:// 
                         when the agent asked for http://: the token never travels in plain text.
                         A token "email:api-token" (Jira Cloud) goes as Basic, any other as Bearer
                         (a personal access token of Jira Server / Data Center).
+  CONFLUENCE_URL, CONFLUENCE_TOKEN  the same for Confluence. When both live on one host (/jira and
+                        /wiki), the longer matching context path decides whose token a request gets.
+                        Only GET/HEAD pass here, so neither can be changed with these tokens.
 """
 import base64
 import ipaddress
@@ -61,20 +64,36 @@ UPSTREAM = server_spec.parse(os.environ["UPSTREAM_PROXY"], "http") if os.environ
 DIRECT = ("http", ("127.0.0.2", int(os.environ["EGRESS_DIRECT_PORT"]))) if os.environ.get("EGRESS_DIRECT_PORT") else None
 
 
-def _jira() -> tuple[str, bool, int, str]:
-    """Jira's host, whether it speaks TLS, its port, and the Authorization header ("" = none)."""
-    url = urlsplit(os.environ.get("JIRA_URL", "").strip())
-    if url.scheme not in ("http", "https") or not url.hostname:
-        return "", False, 0, ""
-    token = os.environ.get("JIRA_TOKEN", "").strip()
+def _service(name: str, url: str, token: str) -> dict | None:
+    """A service the proxy logs in to: its host, context path, whether it speaks TLS, its port, and
+    the Authorization header ("" = none). None without a usable URL."""
+    u = urlsplit(url.strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return None
+    token = token.strip()
     if ":" in token:
         auth = "Basic " + base64.b64encode(token.encode()).decode()
     else:
         auth = f"Bearer {token}" if token else ""
-    return url.hostname.lower(), url.scheme == "https", url.port or (443 if url.scheme == "https" else 80), auth
+    return {"name": name, "host": u.hostname.lower(), "path": u.path.rstrip("/"), "tls": u.scheme == "https",
+            "port": u.port or (443 if u.scheme == "https" else 80), "auth": auth}
 
 
-JIRA_HOST, JIRA_TLS, JIRA_PORT, JIRA_AUTH = _jira()
+SERVICES = [s for s in (_service("jira", os.environ.get("JIRA_URL", ""), os.environ.get("JIRA_TOKEN", "")),
+                        _service("confluence", os.environ.get("CONFLUENCE_URL", ""), os.environ.get("CONFLUENCE_TOKEN", "")))
+            if s]
+
+
+def service_for(host: str, path: str, services: list = SERVICES) -> dict | None:
+    """The service a request is for: on its host, the one with the longest context path the request's
+    path is in; with none of them matching, the host's only service (a link outside its path)."""
+    host = host.lower().rstrip(".")
+    path = path.split("?", 1)[0]
+    mine = [s for s in services if s["host"] == host]
+    inside = [s for s in mine if not s["path"] or path == s["path"] or path.startswith(s["path"] + "/")]
+    if inside:
+        return max(inside, key=lambda s: len(s["path"]))
+    return mine[0] if len(mine) == 1 else None
 LOG_FILE = os.environ.get("EGRESS_LOG") or os.path.expanduser("~/.mitmproxy/egress.log")
 log = logging.getLogger("egress")
 
@@ -224,13 +243,15 @@ def requestheaders(flow: http.HTTPFlow) -> None:
         req.authority = ""                    # inside the TLS connection: "GET /path", not the proxy form
     if UPSTREAM and _matches(req.host, NO_PROXY):
         req.authority = ""                    # direct: send "GET /path", not the proxy form
-    if JIRA_HOST and req.host.lower().rstrip(".") == JIRA_HOST:
-        if JIRA_TLS:                          # the agent speaks plain HTTP to us; Jira gets HTTPS
-            req.scheme, req.port = "https", JIRA_PORT
+    svc = service_for(req.host, req.path)
+    if svc:                                   # Jira, Confluence: the proxy logs in, the agent never can
+        req.headers.pop("Authorization", None)
+        if svc["tls"]:                        # the agent speaks plain HTTP to us; the service gets HTTPS
+            req.scheme, req.port = "https", svc["port"]
             req.authority = ""                # inside the TLS connection: "GET /path", not the proxy form
-        if JIRA_AUTH:
-            req.headers["Authorization"] = JIRA_AUTH
-        flow.metadata["jira"] = True
+        if svc["auth"]:
+            req.headers["Authorization"] = svc["auth"]
+        flow.metadata[svc["name"]] = True
     if _matches(req.host, NO_APPROVAL):
         _audit(logging.INFO, f"ALLOW {req.method} {req.pretty_url}")
     elif allowed:

@@ -80,10 +80,12 @@ services:
       UPSTREAM_PROXY: ${UPSTREAM_PROXY:-}
       UPSTREAM_NO_PROXY: ${UPSTREAM_NO_PROXY:-}
       PROXY_PORT: ${PROXY_PORT:-8080}
-      # Jira (extensions.jira_url/jira_token): the proxy adds the token to requests to Jira's host;
-      # the agent's container never gets it
+      # Jira and Confluence (extensions.*_url/*_token): the proxy adds the token to requests to their
+      # hosts; the agent's container never gets it
       JIRA_URL: ${JIRA_URL:-}
       JIRA_TOKEN: ${JIRA_TOKEN:-}
+      CONFLUENCE_URL: ${CONFLUENCE_URL:-}
+      CONFLUENCE_TOKEN: ${CONFLUENCE_TOKEN:-}
       # With an upstream proxy: a second listener through which tunnels to upstream_no_proxy hosts
       # connect directly (upstream mode can't); only loopback connections skip the policy there
       EGRESS_DIRECT_PORT: "18099"
@@ -180,6 +182,7 @@ services:
       WEB_SEARCH_SEARXNG: ${WEB_SEARCH_SEARXNG:-}
       WEB_FETCH_MAX_CHARS: ${WEB_FETCH_MAX_CHARS:-20000}
       PI_JIRA_URL: ${JIRA_URL:-}                   # jira.ts: the jira_issue tool; the token stays in the proxy
+      PI_CONFLUENCE_URL: ${CONFLUENCE_URL:-}       # confluence.ts: confluence_search, confluence_page; the same
       # Folders the file tools may touch (sandbox-guard.ts):
       PI_SANDBOX_ROOTS: ${PROJECTS_DIR}:${VAULT_DIR:?run pibox setup, it generates .env from config.yaml}:${NOTES_DIR:?run pibox setup, it generates .env from config.yaml}
       # Notes, tasks and reports, outside the repositories (project-context.ts); pibox run sets
@@ -197,6 +200,7 @@ services:
       - ./agent/settings.json:/home/pi/.pi/agent/settings.json:ro
       - ./agent/APPEND_SYSTEM.md:/home/pi/.pi/agent/APPEND_SYSTEM.md:ro
       - ./agent/prompts:/home/pi/.pi/agent/prompts:ro     # /design /implement /review /test
+      - ./agent/templates:/home/pi/.pi/agent/templates:ro # /task new: the new current-task.md
       - ./extensions:/home/pi/.pi/agent/extensions:ro
       # Build caches (writable) and the generated tool settings on top of them (read-only):
       - pi-m2:/home/pi/.m2

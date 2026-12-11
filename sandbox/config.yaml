@@ -27,7 +27,7 @@ folders:
   # Your Obsidian vault: the agent can read and write notes
   vault: /Users/you/Notes/Main Vault
   # Notes, the current task and reports of each project, outside its repository so nothing ends
-  # up in git: ~/Projects/api → <notes>/Projects/api (`pibox task`). Empty: ~/.pi-workspace.
+  # up in git: ~/Projects/api → <notes>/Projects/api (`pibox task`). Empty: ~/.projects_workspace.
   # Must be apart from projects, vault and ~/.pi-sandbox
   notes: ""
 
@@ -209,8 +209,17 @@ extensions:
   # Your Jira token, READ-ONLY if Jira lets you choose: a personal access token (Jira Server / Data
   # Center, sent as Bearer) or "email:api-token" (Jira Cloud, sent as Basic). Only the filtering
   # proxy gets it and adds it to requests to jira_url's host; the agent never sees it, and the
-  # proxy lets only GET through, so nothing in Jira can be changed. "" = anonymous
+  # proxy lets only GET through, so nothing in Jira can be changed. "" = anonymous.
+  # `pibox init` asks for jira_url and jira_token once (`pibox init --ask` asks again)
   jira_token: ""
+  # Confluence, for the confluence_search and confluence_page tools: the address with its context
+  # path (https://wiki.corp, https://corp.example/confluence; Cloud: https://you.atlassian.net/wiki).
+  # "" = no Confluence tools
+  confluence_url: ""
+  # Your Confluence token, like jira_token: a personal access token (Server / Data Center, Bearer)
+  # or "email:api-token" (Cloud, Basic). Only the proxy has it; only GET passes, so nothing can be
+  # changed. `pibox init` asks for both once
+  confluence_token: ""
 
 # ===================================================================================== repository
 # Where the agent downloads its dependencies from (Artifactory, Nexus…): the configuration files
