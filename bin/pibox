@@ -156,7 +156,7 @@ move_notes() {
 # .asked; --ask asks again, the current values as defaults). They go into config.yaml (only you can
 # read it); pibox setup hands the tokens to the filtering proxy alone.
 ask_services() {
-  local again=$1 asked="$SB/.asked" name label url tok in example endpoint mac code
+  local again=$1 asked="$SB/.asked" name label url tok in example endpoint mac code keep np why err auth
   [[ -t 0 && -t 1 ]] || return 0
   for name in jira confluence; do
     url=$(yq ".extensions.${name}_url // \"\"" "$CONFIG"); tok=$(yq ".extensions.${name}_token // \"\"" "$CONFIG")
@@ -171,7 +171,7 @@ ask_services() {
     print -r -- ""
     print -r -- "$label for the agent, read-only (the proxy lets only GET through and keeps the token)."
     while true; do
-      local keep="Enter = none"; [[ -n "$url" ]] && keep="Enter = keep $url, - = none"
+      keep="Enter = none"; [[ -n "$url" ]] && keep="Enter = keep $url, - = none"
       in=""; read -r "in?$label URL, e.g. $example ($keep): " || in=""
       [[ -z "$in" ]] && in=$url
       [[ "$in" == - ]] && in=""
@@ -191,12 +191,12 @@ ask_services() {
       [[ -z "$tok" || "$url" == https://* ]] || warn "$url is http://: the token would go over the network unencrypted"
       if [[ -n "$tok" ]] && have curl; then      # from this Mac, through its proxy if there is one
         mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
-        local np why err; np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
-        local auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
+        np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
+        auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
         err=$(mktemp)
-        code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' ${mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
+        code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' ${=mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
           -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url$endpoint" 2>"$err") || true
-        why=$(<"$err"); rm -f "$err"
+        why=$(<"$err"); rm -f "$err"; why=${why#curl: }
         case $code in
           200)     print -r -- "  $label accepts the token" ;;
           401)     warn "$label refused the token (401): check it, then pibox init --ask" ;;
@@ -456,7 +456,7 @@ check_config() {                            # values that are certainly wrong; w
   elif [[ "$AGENT_DOCKER" == sysbox && "$SYSBOX_DEB_URL" == /* && ! -r "$SYSBOX_DEB_URL" ]]; then
     bad agent_docker.sysbox_deb_url "the file $SYSBOX_DEB_URL doesn't exist"
   elif [[ "$AGENT_DOCKER" == sysbox && "$SYSBOX_DEB_URL" == http* ]] && have curl && ! sysbox_installed; then
-    curl -fsIL -m 20 ${MAC_PROXY_PORT:+-x http://127.0.0.1:$MAC_PROXY_PORT} --noproxy "${UPSTREAM_NO_PROXY:-}" \
+    curl -fsIL -m 20 ${=MAC_PROXY_PORT:+-x http://127.0.0.1:$MAC_PROXY_PORT} --noproxy "${UPSTREAM_NO_PROXY:-}" \
         -o /dev/null "$SYSBOX_DEB_URL" 2>/dev/null ||
       bad agent_docker.sysbox_deb_url "$SYSBOX_DEB_URL can't be downloaded${MAC_PROXY_PORT:+ through the proxy on this Mac (port $MAC_PROXY_PORT)}"
   fi
@@ -1739,7 +1739,7 @@ up)                                         # VM, images, bridge, proxy, the age
   if ! vm_running; then
     print "starting the Colima VM $VM_PROFILE"
     cp "$SB/generated/colima.yaml" "$(COLIMA_FILE)"   # Colima may have rewritten it
-    colima start "$VM_PROFILE" ${VM_DISK_IMAGE:+--disk-image "$VM_DISK_IMAGE"} 2>&1 | cat
+    colima start "$VM_PROFILE" ${VM_DISK_IMAGE:+--disk-image} ${VM_DISK_IMAGE:+"$VM_DISK_IMAGE"} 2>&1 | cat
     cp "$SB/generated/colima.yaml" "$applied"
   fi
   colima ssh -p "$VM_PROFILE" -- sh -c 'mount | grep -E "virtiofs|9p|sshfs"' | sed 's/^/shared with the VM: /'
