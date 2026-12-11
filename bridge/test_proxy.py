@@ -1691,6 +1691,40 @@ def test_finish_check_keeps_a_real_final_answer():
     assert done["checked"] == "done" and "12 tests" in done["said"] and len(router.requests) == 2
 
 
+def test_finish_check_insists_when_the_answer_is_another_promise():
+    texts = iter(["I'll re-verify the notes folder, then write the document.",
+                  "Re-reading the v1 design and checking the notes folder layout, then writing the v2.",
+                  None])
+
+    def reply(n):
+        text = next(texts)
+        return text if text is not None else call_block(n, "bash", {"command": "ls notes"})
+    router = FakeRouter(reply, reply, reply)
+    with make_client(router, finish_check="always") as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+        done = [e for e in client.app.state.bridge.monitor.recent if e["kind"] == "done"][-1]
+    message = r.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "bash" and len(router.requests) == 3
+    assert router.requests[2]["json"]["messages"][-1]["content"].startswith("[bridge] Your reply again has no tool call")
+    assert done["checked"] == "continued"
+
+
+def test_finish_check_does_not_insist_on_done_or_a_question():
+    for second in ["DONE", "Should I also rewrite the v1 file?"]:
+        router = FakeRouter(lambda n: "Wrote the parser.", lambda n, t=second: t)
+        with make_client(router, finish_check="always") as client:
+            client.post("/v1/chat/completions", json=tools_payload())
+        assert len(router.requests) == 2, second
+
+
+def test_finish_check_insists_only_up_to_announced_retries():
+    router = FakeRouter(*[lambda n: "Now I'll write it."] * 5)
+    with make_client(router, finish_check="always", announced_retries=2) as client:
+        r = client.post("/v1/chat/completions", json=tools_payload())
+        done = [e for e in client.app.state.bridge.monitor.recent if e["kind"] == "done"][-1]
+    assert r.status_code == 200 and len(router.requests) == 3 and done["checked"] == "stopped"
+
+
 def test_finish_check_off():
     router = FakeRouter(lambda n: "Half done.")
     with make_client(router, finish_check="off") as client:

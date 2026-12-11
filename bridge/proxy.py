@@ -128,7 +128,9 @@ class Settings:
     upstream_stream: bool = True      # use streaming towards the upstream router
     upstream_stream_usage: bool = True  # send stream_options.include_usage upstream
     max_retries: int = 2              # corrective re-asks after a malformed tool call
-    announced_retries: int = 1        # re-asks when a reply promises an action but calls no tool; 0 = off
+    announced_retries: int = 2        # re-asks when a reply ends the turn without a tool call (the first asks
+                                      # whether the task is done, the next ones insist while the answer is
+                                      # neither DONE nor a question); 0 = off
     finish_check: str = "announced"   # a reply without a tool call ends the agent's turn: "always" = ask the
                                       # model once whether the task is really done, "announced" = only when
                                       # the reply promises an action, "off" (from_env: always)
@@ -208,7 +210,7 @@ class Settings:
             upstream_stream=_env_bool("UPSTREAM_STREAM", True),
             upstream_stream_usage=_env_bool("UPSTREAM_STREAM_USAGE", True),
             max_retries=int(os.environ.get("MAX_RETRIES", "2")),
-            announced_retries=int(os.environ.get("ANNOUNCED_RETRIES", "1")),
+            announced_retries=int(os.environ.get("ANNOUNCED_RETRIES", "2")),
             finish_check=os.environ.get("FINISH_CHECK", "always").strip().lower() or "off",
             upstream_resends=int(os.environ.get("UPSTREAM_RESENDS", "2")),
             first_token_timeout=float(os.environ.get("FIRST_TOKEN_TIMEOUT", "300")),
@@ -1553,6 +1555,18 @@ FINISH_CHECK_MESSAGE = (
     "repeat the text). If the task is completely done, or you need the user's answer or decision to go on, "
     "reply with only the word DONE.")
 
+INSIST_MESSAGE = (
+    "[bridge] Your reply again has no tool call and is not DONE, so again nothing was done and the agent "
+    "is about to stop. Saying what you will do does not do it: only a tool call does. Make the next tool "
+    "call now, as the first thing in your reply (only the call, no text before it). If the next step is "
+    "large (a long file), make its first part now. If the task is really finished, or you need the user's "
+    "answer, reply with only the word DONE.")
+
+
+def _is_done(said: str) -> bool:
+    return said.strip(" .!`*").upper() == "DONE"
+
+
 # The last paragraph of a reply that ends the turn while promising to act ("Now let me write the test:").
 _ANNOUNCE_RE = re.compile(
     r"(?:\b(?:let me|let's|i'll|i will|i'm going to|i am going to|i need to|now i|next,? i|going to|"
@@ -2181,7 +2195,8 @@ class Bridge:
         answer = ""  # that reply (what Pi shows when the model confirms it is done)
         attempts = record.setdefault("attempts", []) if record is not None else []
         try:
-            for attempt in range(self.s.max_retries + 2):  # + the finish check
+            last = self.s.max_retries + max(self.s.announced_retries, 1)  # + the finish check and insisting
+            for attempt in range(last + 1):
                 payload = {**prep.upstream, "messages": messages}
                 info: dict[str, Any] = {"upstream_request": payload if attempt else "(see upstream)"}
                 attempts.append(info)
@@ -2359,23 +2374,27 @@ class Bridge:
                     ]
                     continue
                 announced = announces_action(said)
-                check = self.s.finish_check == "always" or (self.s.finish_check == "announced" and announced)
+                if nudged:  # it was asked already: insist while it neither acts, says DONE nor asks the user
+                    check = not _is_done(said) and not said.rstrip("`*_ ").endswith("?")
+                else:
+                    check = self.s.finish_check == "always" or (self.s.finish_check == "announced" and announced)
                 if not calls and prep.tools and finish == "stop" and check and not stray \
-                        and nudged < self.s.announced_retries and attempt <= self.s.max_retries:
+                        and nudged < self.s.announced_retries and attempt < last:
                     nudged += 1
                     answer = answer or said
                     info["error"] = (f'the reply promises an action but calls no tool: "{_said(raw, 160)}"' if announced
                                      else f'the reply ends the turn without a tool call: "{_said(raw, 160)}"')
-                    log.info("attempt %d: %s; asking whether the task is done", attempt + 1, info["error"])
-                    trace(f"!! {info['error']}; asking whether the task is done")
+                    asking = "asking again to act" if nudged > 1 else "asking whether the task is done"
+                    log.info("attempt %d: %s; %s", attempt + 1, info["error"], asking)
+                    trace(f"!! {info['error']}; {asking}")
                     trace.event("finish_check", announced=announced, said=_said(raw))
                     messages = messages + [{"role": "assistant", "content": said or "(empty)"},
-                                           {"role": "user", "content": ANNOUNCED_MESSAGE if announced
-                                            else FINISH_CHECK_MESSAGE}]
+                                           {"role": "user", "content": INSIST_MESSAGE if nudged > 1
+                                            else ANNOUNCED_MESSAGE if announced else FINISH_CHECK_MESSAGE}]
                     continue
                 if nudged and not calls:
                     # The model confirmed it is done: its first answer is what Pi shows; drop "DONE".
-                    held = [] if streamed_text or said.strip(" .!`*").upper() == "DONE" else held
+                    held = [] if streamed_text or _is_done(said) else held
                 if held and not (calls and streamed_text):
                     yield "text", "".join(held)
                 if stray:
@@ -2391,7 +2410,7 @@ class Bridge:
                     trace("-> client: extra text", stray)
                 trace(f"-> client: finish={'tool_calls' if calls else finish or 'stop'} usage={json.dumps(usage)}")
                 checked = None if not nudged else "continued" if calls else (
-                    "done" if said.strip(" .!`*").upper() == "DONE" else "stopped")
+                    "done" if _is_done(said) else "stopped")
                 trace.event("done", finish="tool_calls" if calls else (finish or "stop"),
                             calls=[c["function"]["name"] for c in calls], attempts=attempt + 1,
                             call_args=[_call_summary(c) for c in calls],
