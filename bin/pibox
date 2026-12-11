@@ -191,14 +191,20 @@ ask_services() {
       [[ -z "$tok" || "$url" == https://* ]] || warn "$url is http://: the token would go over the network unencrypted"
       if [[ -n "$tok" ]] && have curl; then      # from this Mac, through its proxy if there is one
         mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
+        local np why err; np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
         local auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
-        code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' ${mac:+-x http://127.0.0.1:$mac} \
-          -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url$endpoint" 2>/dev/null) || true
+        err=$(mktemp)
+        code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' ${mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
+          -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url$endpoint" 2>"$err") || true
+        why=$(<"$err"); rm -f "$err"
         case $code in
           200)     print -r -- "  $label accepts the token" ;;
           401)     warn "$label refused the token (401): check it, then pibox init --ask" ;;
           403)     warn "$label answered 403: the token works but may not read this, or a login page is in the way" ;;
-          *)       print -r -- "  couldn't check the token from this Mac (${code:-no answer}${code:+ from $url$endpoint}); pibox setup and the agent will tell" ;;
+          ''|000)  print -r -- "  saved, but not checked: this Mac got no answer from $url$endpoint"
+                   print -r -- "    curl: ${why:-no error text}${mac:+ (through the proxy on port $mac${np:+, directly for $np})}"
+                   print -r -- "    the VPN? an internal host the proxy can't reach (network.upstream_no_proxy)? a company CA (network.ca_certs)?" ;;
+          *)       print -r -- "  saved, but not checked: $url$endpoint answered HTTP $code (the URL without a context path? a login page?)" ;;
         esac
       fi
     fi
