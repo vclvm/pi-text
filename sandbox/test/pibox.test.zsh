@@ -34,7 +34,8 @@ pibox() {
   local h=$1; shift
   mkdir -p "$TMP/bin"; print -r -- "#!/bin/sh
 exit $(( ${VM_ON:-0} ? 0 : 1 ))" >"$TMP/bin/colima"; chmod +x "$TMP/bin/colima"
-  OUT=$(cd "${CWD:-$h}" && HOME=$h PI_SANDBOX_DIR=$h/.pi-sandbox PATH="$TMP/bin:$PATH" zsh "$PIBOX" "$@" </dev/null 2>&1) && RC=0 || RC=$?
+  OUT=$(cd "${CWD:-$h}" && HOME=$h PI_SANDBOX_DIR=$h/.pi-sandbox PATH="$TMP/bin:$PATH" PIBOX_NO_UPDATE_CHECK=${NO_UPDATE-1} \
+    zsh "$PIBOX" "$@" </dev/null 2>&1) && RC=0 || RC=$?
 }
 # Functions of pibox, for what needs a terminal (init --ask)
 functions_of() {
@@ -91,6 +92,33 @@ h=$(home empty); mkdir -p "$h/.pi-workspace"; pibox $h init
 check "removed" hasnt "$h/.pi-workspace"
 h=$(home both); mkdir -p "$h/.pi-workspace/x" "$h/.projects_workspace"; pibox $h init
 check "old stays" has "$h/.pi-workspace/x"
+
+t "init tells of a newer Pi; on a terminal it asks, and writes it only after a yes"
+h=$(home piup)
+print -r -- '#!/bin/sh
+[ "$1 $3" = "view version" ] && [ -n "$NPM_LATEST" ] && { echo "$NPM_LATEST"; exit 0; }; exit 1' >"$TMP/bin/npm"; chmod +x "$TMP/bin/npm"
+cur=$(yq '.pi.package' ${PIBOX:h:h}/sandbox/config.yaml)
+NO_UPDATE="" NPM_LATEST=99.0.0 pibox $h init
+check "succeeds" same $RC 0
+check "said, not asked, without a terminal" contains "$OUT" "Pi 99.0.0 is out (pi.package: ${cur##*@})"
+check "not written" same "$(yq '.pi.package' $h/.pi-sandbox/config.yaml)" "$cur"
+functions_of pi_update >"$TMP/piup.zsh"
+sed -i.bak 's/^  if \[\[ ! -t 0 || ! -t 1 \]\]; then$/  if false; then/' "$TMP/piup.zsh"
+piup() { OUT=$(print -r -- "$2" | HOME=$1 NPM_LATEST=${3:-} PATH="$TMP/bin:$PATH" zsh -c "setopt err_exit no_unset pipe_fail; CONFIG=\$HOME/.pi-sandbox/config.yaml; source $TMP/piup.zsh; pi_update" 2>&1) }
+piup $h n 99.0.0
+check "no: kept" same "$(yq '.pi.package' $h/.pi-sandbox/config.yaml)" "$cur"
+piup $h "" 99.0.0
+check "Enter: yes" same "$(yq '.pi.package' $h/.pi-sandbox/config.yaml)" "${cur%@*}@99.0.0"
+check "says what follows" contains "$OUT" "pibox setup && pibox up"
+piup $h "" 99.0.0
+check "the newest: nothing asked" contains "$OUT" "Pi: 99.0.0, the newest"
+yq -i '.network.mac_proxy_port = "1"' $h/.pi-sandbox/config.yaml        # no npm answer, curl can't get out
+piup $h "" ""
+check "unknown: said, nothing changed" contains "$OUT" "couldn't find out"
+yq -i '.pi.package = "@earendil-works/pi-coding-agent"' $h/.pi-sandbox/config.yaml
+piup $h "" 99.0.0
+check "no version in pi.package: left alone" same "$OUT" ""
+rm -f "$TMP/bin/npm"
 
 # ------------------------------------------------------------------------------------ task new
 

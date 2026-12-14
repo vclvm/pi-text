@@ -393,6 +393,11 @@ runs in a VM, but `pibox` and Colima run in your terminal; consider a separate t
 command as `~/.local/bin/pibox` (put `~/.local/bin` on your `PATH`), and fixes the Docker CLI's plugin
 folder if needed.
 
+It also checks whether a newer Pi is out than `pi.package` names (`npm view` on the Mac, with
+your registry, or else registry.npmjs.org): on a terminal it asks whether to update `pi.package`,
+otherwise it says so. `pibox setup && pibox up` then rebuilds the agent's image with it. A
+`pi.package` without a version is left alone; `PIBOX_NO_UPDATE_CHECK=1` skips the check.
+
 On a terminal it also asks, once, for the address and token of your Jira and your Confluence
 (§9.4, §9.5): Enter skips one, and it isn't asked again; `pibox init --ask` asks for both again,
 with the current values as defaults. A token is typed hidden, checked from the Mac (`/myself`,

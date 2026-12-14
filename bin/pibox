@@ -124,6 +124,7 @@ cmd_init() {
 
   local existed=0; [[ -e "$CONFIG" ]] && existed=1
   update_config "$src/sandbox/config.yaml"
+  pi_update
   ask_services "${1:-}"
   local profile notes p; profile=$(yq '.vm.profile // "pi"' "$CONFIG"); notes=$(yq '.folders.notes // ""' "$CONFIG")
   [[ -n "$notes" ]] || move_notes "$profile" || true                # only the default folder moves
@@ -231,6 +232,43 @@ old_layouts() {
     -o -name investigations \) -print \) 2>/dev/null | sed 's|/[^/]*$||' | sort -u
 }
 
+
+# A newer Pi than pi.package names: asked on a terminal, said otherwise. The newest version comes from
+# `npm view` on this Mac (your registry and .npmrc, as the image build uses them), or else from
+# registry.npmjs.org, through the Mac's proxy if there is one. A package without a version (the
+# user's choice) or a check that fails changes nothing. The image follows at the next pibox up.
+# PIBOX_NO_UPDATE_CHECK=1: no check (offline).
+pi_update() {
+  local pkg name cur latest="" mac np in
+  [[ -z "${PIBOX_NO_UPDATE_CHECK:-}" ]] || return 0   # offline, or the tests
+  pkg=$(yq '.pi.package // ""' "$CONFIG")
+  [[ "$pkg" == ?*@[0-9]* ]] || return 0          # no version: kept as it is (pibox check warns)
+  name=${pkg%@*} cur=${pkg##*@}
+  if have npm; then latest=$(npm view "$name" version 2>/dev/null) || latest=""; fi
+  if [[ -z "$latest" ]] && have curl; then
+    mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
+    np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
+    latest=$(curl -fsS -m 10 ${=mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
+      "https://registry.npmjs.org/${name//\//%2f}/latest" 2>/dev/null | yq -p json '.version // ""' 2>/dev/null) || latest=""
+  fi
+  if [[ ! "$latest" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
+    print -r -- "Pi: $cur (couldn't find out whether a newer one is out)"; return 0
+  fi
+  autoload -Uz is-at-least
+  if is-at-least "$latest" "$cur"; then print -r -- "Pi: $cur, the newest"; return 0; fi
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    print -r -- "Pi $latest is out (pi.package: $cur): pibox init on a terminal asks to update, or write $name@$latest in $CONFIG"
+    return 0
+  fi
+  in=""; read -r "in?Pi $latest is out (pi.package: $cur). Update? [Y/n] " || in=n
+  if [[ -z "$in" || "$in" == [yY]* ]]; then
+    V="$name@$latest" yq -i '.pi.package = strenv(V)' "$CONFIG"; chmod 600 "$CONFIG"
+    print -r -- "  pi.package: $name@$latest; the agent's image gets it at: pibox setup && pibox up"
+    print -r -- "  what changed: https://www.npmjs.com/package/$name?activeTab=versions (its CHANGELOG.md)"
+  else
+    print -r -- "  kept $cur"
+  fi
+}
 # pibox memory import <project>… [--at folder] [--as name] [--force], run in the project that includes
 # it (a folder of all services, say): what was learned and done in the other project's own notes
 # becomes this one's, copied (the other stays as it is). Several <project>s (the service was worked
@@ -715,7 +753,7 @@ check_config() {                            # values that are certainly wrong; w
       bad agent_docker.sysbox_deb_url "$SYSBOX_DEB_URL can't be downloaded${MAC_PROXY_PORT:+ through the proxy on this Mac (port $MAC_PROXY_PORT)}"
   fi
   [[ "${PI_PACKAGE#@}" == *@?* ]] ||
-    warn "pi.package has no version ($PI_PACKAGE): the agent's image keeps the Pi of its first build, a new release never arrives. Write one, e.g. $PI_PACKAGE@1.6.1"
+    warn "pi.package has no version ($PI_PACKAGE): the agent's image keeps the Pi of its first build, a new release never arrives. Write one, e.g. $PI_PACKAGE@1.10.0"
   [[ -n "$APT_SOURCES_FILE" ]] ||
     warn "repository.apt_sources is empty: building the agent's image gets Debian packages from deb.debian.org; set it to a file with your repository's Debian lines (Set Me Up)"
   [[ "$CA_CERTS" == (|off) || -r "$CA_CERTS" ]] || bad network.ca_certs "the file $CA_CERTS doesn't exist"
@@ -807,7 +845,7 @@ load_config() {                             # defaults, then config.yaml on top
   JDK17_IMAGE=eclipse-temurin:17-jdk JDK21_IMAGE=eclipse-temurin:21-jdk JDK25_IMAGE=eclipse-temurin:25-jdk
   MAVEN_IMAGE=maven:3-eclipse-temurin-21 GRADLE_IMAGE=gradle:jdk21 DOCKER_CLI_IMAGE=docker:29-cli
   DIND_IMAGE=docker:29-dind IMAGE_REGISTRY=""
-  PI_PACKAGE=@earendil-works/pi-coding-agent@1.6.1 JAVA_DEFAULT=21
+  PI_PACKAGE=@earendil-works/pi-coding-agent@1.10.0 JAVA_DEFAULT=21
   PI_APT_PACKAGES="bash ca-certificates curl git ripgrep fd-find jq httpie unzip zip less procps build-essential python3 python3-dev python3-venv python3-pip"
   PI_MEMORY=8g PI_CPUS=4 PI_PIDS=4096
   SYSBOX_DEB_URL=""
