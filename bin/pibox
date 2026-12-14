@@ -1123,10 +1123,19 @@ dns_hosts() {                               # names only your Mac can resolve, f
          ${${BASE_IMAGE%%/*}%%:*}
          ${${${NPM_REGISTRY#*://}#*@}%%[/:]*})
   local u=${${BRIDGE_ENV[(r)PI_TEXT_URL=*]:-}#PI_TEXT_URL=}; [[ -z "$u" ]] || hosts+=(${${${u#*://}#*@}%%[/:]*})
+  # Jira and Confluence: the proxy connects to them itself. One that doesn't resolve now (the VPN is
+  # off) doesn't stop setup: its tools say so, and the next pibox setup with the VPN on fixes it.
+  local -aU services=()
+  for u in "$JIRA_URL" "$CONFLUENCE_URL"; do [[ -z "$u" ]] || services+=(${${${u#*://}#*@}%%[/:]*}); done
+  hosts+=($services)
   print "names this Mac resolves, for the VM and its containers:"
   for h in $hosts; do
     [[ "$h" == *.* && "$h" != (registry.npmjs.org|pypi.org|deb.debian.org) && "$h" != <->.<->.<->.<-> ]] || continue
     ip=$(resolve "$h") || ip=""
+    if [[ -z "$ip" ]] && (( ${services[(Ie)$h]} )); then
+      warn "$h (Jira/Confluence) doesn't resolve on this Mac: its tools can't reach it until pibox setup runs with it resolvable (the VPN on?)"
+      continue
+    fi
     if [[ -z "$ip" ]]; then print "  $h: NOT RESOLVED on this Mac"; unresolved+=("$h"); continue; fi
     print "  $h -> $ip"
     lines+=("$h $ip")

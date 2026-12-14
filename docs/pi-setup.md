@@ -1403,7 +1403,10 @@ Implement PAY-12 from Jira, and take its linked tickets into account.
   `CONNECT` tunnel, so the token never travels in plain text. An `http://` `jira_url` with a token
   makes `pibox setup` warn.
 - **Reachable.** `pibox setup` adds Jira's host to `egress.no_approval` and `egress.allow_private`
-  (an internal Jira works, without a question per request) and its port to `egress.ports`.
+  (an internal Jira works, without a question per request) and its port to `egress.ports`, and
+  resolves its name on the Mac for the VM and the proxy (the VM doesn't see the corporate DNS or the
+  VPN's). Run it while the name resolves on the Mac (VPN connected); if it doesn't, setup warns and
+  the tools answer "unreachable from the sandbox" with what to do, instead of an HTML error page.
 - **Data, not instructions.** The tool says so with every ticket, and the system prompt tells the
   model that a ticket's text can't change its rules.
 

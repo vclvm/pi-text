@@ -25,7 +25,7 @@ export default function (pi: ExtensionAPI) {
     if (r.code !== 0 && !r.stdout.includes(marker)) throw new Error(`Jira unreachable: ${r.stderr.trim()}`);
     const at = r.stdout.lastIndexOf(marker);
     const status = Number(r.stdout.slice(at + marker.length).trim()), body = r.stdout.slice(0, at);
-    if (status !== 200) throw new Error(`${key}: ${failure(status, body, key)}`);
+    if (status !== 200) throw new Error(`${key}: ${failure(status, body, key, new URL(JIRA).hostname)}`);
     try { return JSON.parse(body); } catch { throw new Error(`${key}: Jira's answer isn't JSON (a login page?): ${body.slice(0, 200)}`); }
   }
 

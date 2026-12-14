@@ -28,7 +28,7 @@ export default function (pi: ExtensionAPI) {
     if (r.code !== 0 && !r.stdout.includes(marker)) throw new Error(`Confluence unreachable: ${r.stderr.trim()}`);
     const at = r.stdout.lastIndexOf(marker);
     const status = Number(r.stdout.slice(at + marker.length).trim()), body = r.stdout.slice(0, at);
-    if (status !== 200) throw new Error(failure(status, body, what));
+    if (status !== 200) throw new Error(failure(status, body, what, new URL(CONFLUENCE).hostname));
     try { return JSON.parse(body); } catch { throw new Error(`Confluence's answer isn't JSON (a login page?): ${body.slice(0, 200)}`); }
   }
 

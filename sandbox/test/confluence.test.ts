@@ -61,3 +61,15 @@ test("a page and search results as text, with links people can open", () => {
   assert.match(formatResults({ results: [] }, "https://wiki.corp", "q"), /No Confluence pages/);
   assert.match(failure(401, "", "page 1"), /confluence_token/);
 });
+
+test("the proxy's 502 becomes what to do, not an HTML page", () => {
+  const page = "<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1>" +
+    "<p>[Errno -3] Temporary failure in name resolution</p></body></html>";
+  const text = failure(502, page, "page 1", "wiki.corp");
+  assert.match(text, /^Confluence is unreachable from the sandbox: its name wiki\.corp doesn't resolve inside the sandbox/);
+  assert.match(text, /pibox setup.*VPN connected.*pibox up/);
+  assert.match(text, /don't try them/);
+  assert.doesNotMatch(text, /<html>/);
+  assert.match(failure(504, "timed out", "page 1", "wiki.corp"), /didn't answer in time/);
+  assert.match(failure(500, "boom", "page 1"), /^HTTP 500/);                 // Confluence's own error stays as it is
+});

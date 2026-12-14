@@ -4,6 +4,8 @@
  * and its description is plain wiki text.
  */
 
+import { unreachable } from "./unreachable.ts";
+
 export const KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 export const FIELDS = ["summary", "status", "issuetype", "priority", "assignee", "reporter", "labels", "components",
   "fixVersions", "created", "updated", "description", "parent", "subtasks", "issuelinks", "comment", "attachment"];
@@ -70,8 +72,10 @@ export function formatIssue(issue: any, jiraUrl: string, full = true): string {
 }
 
 /** Why a request failed, in words the model can act on. */
-export function failure(status: number, body: string, key: string): string {
+export function failure(status: number, body: string, key: string, host = "Jira's host"): string {
   if (/egress policy:/.test(body)) return `the sandbox's proxy refused it: ${body.trim()}`;
+  const away = unreachable(status, body, "Jira", host);
+  if (away) return away;
   if (status === 401) return "Jira didn't accept the token: check extensions.jira_token (then pibox setup, pibox up)";
   if (status === 403) return `the token may not read ${key}`;
   if (status === 404) return `${key} doesn't exist, or the token may not see it`;

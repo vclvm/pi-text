@@ -5,6 +5,8 @@
  * with ac:/ri: macros), turned into Markdown-like text here.
  */
 
+import { unreachable } from "./unreachable.ts";
+
 export const EXPAND = "body.storage,space,version,ancestors,children.page";
 const PAGE_CHARS = 40000;
 export const SEARCH_LIMIT = 10;
@@ -153,8 +155,10 @@ export function formatResults(result: any, baseUrl: string, cql: string): string
 }
 
 /** Why a request failed, in words the model can act on. */
-export function failure(status: number, body: string, what: string): string {
+export function failure(status: number, body: string, what: string, host = "Confluence's host"): string {
   if (/egress policy:/.test(body)) return `the sandbox's proxy refused it: ${body.trim()}`;
+  const away = unreachable(status, body, "Confluence", host);
+  if (away) return away;
   if (status === 401) return "Confluence didn't accept the token: check extensions.confluence_token (pibox init --ask, then pibox setup, pibox up)";
   if (status === 403) return `the token may not read ${what}`;
   if (status === 404) return `${what} doesn't exist, or the token may not see it`;
