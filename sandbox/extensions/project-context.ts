@@ -27,7 +27,7 @@ import {
   newTask, report, savePending, skipSessions, taskId, staleness, topicNames, unmerged, waitingSessions, type Ask, type Pending,
 } from "./lib/memory.ts";
 import { PromptLog } from "./lib/prompts.ts";
-import { inboxDir, memoryPath, progressPath, rulesPath, scratchDir, taskDir, taskPath, tasksDir } from "./lib/layout.ts";
+import { docsDir, inboxDir, memoryPath, progressPath, rulesPath, scratchDir, taskDir, taskPath, tasksDir } from "./lib/layout.ts";
 
 const NOTES = process.env.PI_PROJECT_NOTES || "";
 const MAX_CHARS = 20000;   // per file: the section goes with every request
@@ -64,7 +64,8 @@ export function section(notes: string, rules: string, task: string, progress = "
   const parts = [
     `The notes folder of this project: ${notes}\n` +
     `Reports of the current task go into its folder ${taskDir(notes, id)}/; earlier tasks, their texts (task.md) ` +
-    `and reports are in the other folders of ${tasksDir(notes)}/. Your own working notes go into ${scratchDir(notes)}/. ` +
+    `and reports are in the other folders of ${tasksDir(notes)}/. The project's documentation is in ${docsDir(notes)}/. ` +
+    `Your own working notes go into ${scratchDir(notes)}/. ` +
     `Never into the repository. Files the user gives you for the task are in ${inboxDir(notes)}/.`,
   ];
   if (rules) parts.push(`## Project rules (${rulesPath(notes)})\n\n${rules}`);

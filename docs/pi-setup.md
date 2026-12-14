@@ -724,6 +724,17 @@ it too. `/task` alone says where the task is.
   (commands run and their result); the findings come after. `/design`, `/review` and `/investigate`
   don't change the code; `/investigate` cites `file:line`, outputs and commits for every claim and
   proposes a fix without applying it.
+- **`/document [services, a flow or a topic]`**: technical documentation, in English, from the
+  code, the Jira tickets and the Confluence pages, into `docs/` of the notes folder (outside git),
+  which outlives tasks: a later `/document` updates it. Without an argument: what the task says,
+  else every service of `## Services` in the rules (`pibox memory import` writes them). Per
+  service `docs/services/<service>.md`: purpose and business domain, terms, flows (Mermaid where
+  it helps), interfaces, data, implementation, dependencies, discrepancies, open questions; plus
+  `docs/glossary.md`, `docs/flows/<flow>.md` across services and `docs/index.md`. Every statement
+  carries its source (`[code: path:line]`, `[jira: KEY]`, `[confluence: title (id)]`); one without
+  goes under open questions, and where Confluence or Jira and the code disagree, both are written
+  down, the code saying which is true now. It works in steps with its plan in
+  `.context/scratch/document.md`, so a broken-off run is continued by the next `/document`.
 - **A new `.md` file in a repository asks first** (sandbox-guard): allow it for docs you want in
   the project, deny it for notes.
 
@@ -1386,7 +1397,7 @@ It's an early warning that shows intent, while the OS layer does the enforcing.
 
 With `extensions.jira_url` set, Pi gets the tool `jira_issue`: a ticket's summary, status,
 description, parent, subtasks, links and last comments, and with `linked: true` the descriptions of
-the linked tickets too. Every command (`/design`, `/implement`, `/review`, `/test`, `/investigate`)
+the linked tickets too. Every command (`/design`, `/implement`, `/review`, `/test`, `/investigate`, `/document`)
 reads the tickets the current task names before it starts, e.g. `current-task.md`:
 
 ```markdown

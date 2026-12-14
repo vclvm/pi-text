@@ -4,6 +4,7 @@
  *
  *   current-task.md        the user: the current task
  *   inbox/                 the user, for the agent: logs, dumps, exports the task names
+ *   docs/                  the project's documentation (/document): outlives tasks
  *   tasks/<task id>/       one folder per task: the agent's reports for people
  *                          (<date>_<time>_<2-3 words>_<design|implement|review|test|investigation>.md),
  *                          and task.md, the task's text, once a new task replaced it. The id is when
@@ -27,6 +28,7 @@ export const CONTEXT = ".context";
 export const taskPath = (notes: string) => join(notes, "current-task.md");
 export const inboxDir = (notes: string) => join(notes, "inbox");
 export const tasksDir = (notes: string) => join(notes, "tasks");
+export const docsDir = (notes: string) => join(notes, "docs");
 export const taskDir = (notes: string, id: string) => join(notes, "tasks", id);
 export const contextDir = (notes: string) => join(notes, CONTEXT);
 export const rulesPath = (notes: string) => join(notes, CONTEXT, "AGENTS.md");

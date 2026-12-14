@@ -3,7 +3,7 @@
      This file goes with every request, so the model keeps it in view however long it works.
      Describe the problem, the result you want and what the work covers ("the changes of this
      branch against master"). The command you give in Pi (/design, /implement, /review, /test,
-     /investigate) only sets the kind of work and what it delivers: it follows this file.
+     /investigate, /document) only sets the kind of work and what it delivers: it follows this file.
      Concrete beats long: names of classes, endpoints, an example to follow.
      A Jira ticket named here (ABC-123, "and its linked tickets") is read by every command, when
      extensions.jira_url is set. -->

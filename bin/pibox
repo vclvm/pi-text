@@ -1544,7 +1544,7 @@ project_notes() {
 # <notes> <projects> <vault> <VM profile> moves them to where project_notes looks now: each project of
 # <notes>/Projects/ one level up, the vault's notes into <notes>/.vault/. What is the projects folder's
 # own (Pi started in ~/Projects) stays. Not while the VM runs; nothing is overwritten.
-HARNESS_NAMES=(.context current-task.md inbox tasks AGENTS.md memory.md memory task-progress.md current-prompt.txt
+HARNESS_NAMES=(.context current-task.md inbox tasks docs AGENTS.md memory.md memory task-progress.md current-prompt.txt
                notes history .memory context designs implemented reviews tests investigations)
 flatten_notes() {
   local notes=$1 projects=${2:A} vault=${3:A} profile=$4 old root oldv e to moved=0

@@ -29,3 +29,15 @@ test("/review's report opens with the context: compared, asked, changed, verifie
   for (const s of ["What was compared", "What the task asks", "What the changes do", "What was verified"])
     assert.ok(at(s) > at("1. Context") && at(s) < at("2. Findings"), s);
 });
+
+test("/document writes lasting documentation in English, every fact with its source, disagreements kept", () => {
+  const text = readFileSync(join(DIR, "document.md"), "utf8");
+  assert.match(text, /`docs\/` of the notes folder/);
+  assert.match(text, /Don't change any file of the repository/);
+  assert.match(text, /English only/);
+  assert.match(text, /`confluence_search`/);
+  assert.match(text, /\[code: path\/File\.java:120\]/);
+  assert.match(text, /Discrepancies/);
+  assert.match(text, /\.context\/scratch\/document\.md/);
+  assert.match(text, /updates it instead of writing it again/);
+});

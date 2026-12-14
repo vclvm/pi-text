@@ -51,7 +51,7 @@ and never change `.gitignore` to hide them.
 
 - The project's rules (`.context/AGENTS.md`) and the current task (`current-task.md`) of that folder are in
   `<project_notes>` too. When the user says "the task" or "the current task", they mean this one.
-- No command (`/review`, `/design`, `/implement`, `/test`, `/investigate`) replaces the current task.
+- No command (`/review`, `/design`, `/implement`, `/test`, `/investigate`, `/document`) replaces the current task.
   The task says what to work on and how; the command says what kind of work it is and what to
   deliver. Where the two differ on what to do, follow the task.
 - When the task names a Jira ticket (ABC-123) or says to take something from Jira, read it with
@@ -73,6 +73,8 @@ and never change `.gitignore` to hide them.
   harness's own files: rules, memory, progress, archive) and `current-task.md` are read-only for
   you, except `.context/scratch/`, which is yours.
 - Files the user gives you for the task (logs, dumps, exports) are in `inbox/` of that folder.
+- The project's documentation is in `docs/` of the notes folder (`/document` writes it, in English);
+  it outlives tasks, so update it instead of writing it again.
 - Reports go into the current task's folder, `tasks/<id>/` (`<project_notes>` names it); earlier
   tasks are the other folders of `tasks/`, each with its `task.md`. Relative paths of notes and
   reports (`tasks/…`, `docs/…`) mean the notes folder, unless the user says the file belongs to the
