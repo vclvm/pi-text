@@ -168,6 +168,31 @@ CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/bare
 check "succeeds: $OUT" same $RC 0
 check "0 tasks" contains "$OUT" "tasks:  0"
 
+t "memory import of a service worked on in two folders: merged, nothing of one overwrites the other"
+for d in old-a old-b; do
+  x=$h/.projects_workspace/$d; mkdir -p "$x/.context/memory" "$x/tasks/initial"
+  print -r -- "memory of $d; see memory/db.md" >"$x/.context/memory.md"
+  print "db notes of $d" >"$x/.context/memory/db.md"
+  print "task of $d" >"$x/tasks/initial/task.md"
+done
+print "ui notes, another service" >"$a/.context/memory/svc-one-ui.md"     # not this import's
+CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/old-a $h/Projects/old-b --at backend/svc-one --force
+m=$a/.context/memory
+check "succeeds: $OUT" same $RC 0
+check "both memories, each in its part" contains "$(<"$m/svc-one.md")" "## From $h/Projects/old-b"
+check "a's link to its own topic" contains "$(<"$m/svc-one.md")" "memory of old-a; see .context/memory/svc-one-db.md"
+check "b's link to its own, renamed" contains "$(<"$m/svc-one.md")" "memory of old-b; see .context/memory/svc-one-db-2.md"
+check "a's topic" contains "$(<"$m/svc-one-db.md")" "db notes of old-a"
+check "b's topic, not over a's" contains "$(<"$m/svc-one-db-2.md")" "db notes of old-b"
+check "a's task" same "$(<"$a/tasks/svc-one/initial/task.md")" "task of old-a"
+check "b's task, not over a's" same "$(<"$a/tasks/svc-one/initial-2/task.md")" "task of old-b"
+check "the first import's files went (--force)" hasnt "$m/svc-one-kafka.md"
+check "another service's topic stays" has "$m/svc-one-ui.md"
+check "the list of what it made" contains "$(<"$a/.context/state/imports/svc-one.txt")" "svc-one-db-2.md"
+check "the sources untouched" has "$h/.projects_workspace/old-a/.context/memory.md"
+CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/old-a $h/Projects/old-a --at backend/svc-one --as y
+check "the same notes twice: refused" contains "$OUT" "given twice"
+
 # ----------------------------------------------------------------- init --ask: Jira's token check
 
 python3 - "$PORT" >"$TMP/server.log" 2>&1 <<'EOF' &

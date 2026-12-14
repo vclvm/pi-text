@@ -640,7 +640,12 @@ its rules `orders-rules.md`, its tasks with their texts, reports and final progr
 project's rules says where the service is (`./orders` when this project has a folder of
 that name) and what to read. The path given is where the service was when Pi worked on it; it may
 have moved into this project since. `--at` says where its code is now, relative to the current
-folder: the paths in its memory start there, and its name (unless `--as`) is that folder's. `--force` imports it again (its line in the rules is replaced),
+folder: the paths in its memory start there, and its name (unless `--as`) is that folder's.
+A service worked on in several folders: give them all (`pibox memory import ~/Projects/svc ~/old/svc
+--at backend/svc`); their memories become one topic with a part each, and a topic or task id they
+share is kept twice (`-2`), never overwritten. Nothing is moved or deleted: the old notes stay
+until you remove them. What an import made is listed in `.context/state/imports/<name>.txt`, and
+`--force` removes exactly that before importing again, so nothing else of the project is touched. `--force` imports it again (its line in the rules is replaced),
 `--as` gives it another name.
 
 From inside a running Pi, `/task new` does what `pibox task new` does and more: it stops the agent
@@ -1464,7 +1469,7 @@ a request gets; a request outside both gets none. The commands read the pages th
 | `config` | Print the settings in effect, secrets masked |
 | `up` | Start the VM (restarted when `pibox setup` changed its settings), install sysbox if needed (mode `sysbox`), build the images, start bridge, proxy and the agent's Docker engine, always as new containers (they mount files `init`/`setup` replace) (§6.7) |
 | `run [args]` | Pi in a fresh container, in the current folder; `args` go to Pi (§7.1) |
-| `memory import <project> [--at folder] [--as name] [--force]` | In a project that includes another one: its memory, rules and tasks become this project's topics `.context/memory/<name>*.md` and `tasks/<name>/`, with a line in this project's rules (§7.2) |
+| `memory import <project>… [--at folder] [--as name] [--force]` | In a project that includes another one: its memory, rules and tasks become this project's topics `.context/memory/<name>*.md` and `tasks/<name>/`, with a line in this project's rules; several projects of one service are merged; copied, never moved (§7.2) |
 | `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` files the current task into `tasks/<id>/` and its progress into `.context/archive/`, the memory stays (§7.2); in Pi: `/task new` |
 | `approve` | The approval console of the proxy; detach with Ctrl-P Ctrl-Q (§7.1) |
 | `log` | Follow the web journal |

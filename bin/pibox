@@ -53,11 +53,13 @@ Run:
   run [--allow-search] [args]
                  Pi in a fresh container, in the current folder (args go to pi); --allow-search:
                  web_search, web_fetch and the agent's other GET requests without approval, this run only
-  memory import <project> [--at folder] [--as name] [--force]
+  memory import <project>… [--at folder] [--as name] [--force]
                  in a project that includes another one (a service in a folder of all services): the
                  other's memory, rules and finished tasks become this project's: topics
-                 .context/memory/<name>*.md, tasks/<name>/<id>/, a line in its rules; the other stays as
-                 it is. <project>: where it was when Pi worked on it; --at: where its code is now
+                 .context/memory/<name>*.md, tasks/<name>/<id>/, a line in its rules; copied, the other
+                 stays as it is. <project>: where it was when Pi worked on it (several: worked on in
+                 several folders, merged into one); --at: where its code is now; --force: again,
+                 replacing what the last import of that name made
   task [new|edit [rules|memory]]
                  the project's task, rules and memory, outside its repository (folders.notes/<path under
                  ~>): new archives the task with its progress and starts one from the template, the
@@ -229,114 +231,147 @@ old_layouts() {
     -o -name investigations \) -print \) 2>/dev/null | sed 's|/[^/]*$||' | sort -u
 }
 
-# pibox memory import <project> [--at folder] [--as name] [--force], run in the project that includes it (a folder
-# of all services, say): what was learned and done in the other project's own notes becomes this
-# one's, copied (the other stays as it is):
+# pibox memory import <project>… [--at folder] [--as name] [--force], run in the project that includes
+# it (a folder of all services, say): what was learned and done in the other project's own notes
+# becomes this one's, copied (the other stays as it is). Several <project>s (the service was worked
+# on in several folders) become one: their memories one topic with a part each, and nothing of one
+# overwrites another's.
 #   .context/memory.md          → .context/memory/<name>.md, a topic: the agent sees its name in every
 #                                 request and reads it when it works on that part; links to the other's
 #                                 topics follow them
-#   .context/memory/<t>.md      → .context/memory/<name>-<t>.md
+#   .context/memory/<t>.md      → .context/memory/<name>-<t>.md (-2, -3… when two have the same one)
 #   .context/AGENTS.md          → .context/memory/<name>-rules.md, if anything is written in it
-#   tasks/<id>/, current task   → tasks/<name>/<id>/ (task.md, its reports, progress.md: what was done)
+#   tasks/<id>/, current task   → tasks/<name>/<id>/ (task.md, its reports, progress.md: what was done;
+#                                 <id>-2… when two have the same id)
 # and a line under "## Services" in this project's rules says where it is and what to read. <project>
 # is where it was when Pi worked on it (it may be gone from there); --at where its code is now, if
-# that isn't a folder of the same name in this project.
+# that isn't a folder of the same name in this project. What an import made is listed in
+# .context/state/imports/<name>.txt: --force removes exactly that before importing again.
 memory_import() {
-  local src="" name="" force=0 at=""
+  local name="" force=0 at="" src
+  local -a srcs=()
   while (( $# )); do
     case $1 in
       --as) (( $# > 1 )) || die "--as needs a name"; name=$2; shift ;;
       --at) (( $# > 1 )) || die "--at needs the folder where its code is now"; at=$2; shift ;;
       --force) force=1 ;;
-      -*) die "unknown option $1 (pibox memory import <project> [--at folder] [--as name] [--force])" ;;
-      *) [[ -z "$src" ]] || die "one project at a time"; src=$1 ;;
+      -*) die "unknown option $1 (pibox memory import <project>… [--at folder] [--as name] [--force])" ;;
+      *) srcs+=("$1") ;;
     esac
     shift
   done
-  local h sn dn rel line id f t to
+  (( $#srcs )) || die "usage: pibox memory import <path of a project>… [--at folder] [--as name] [--force]"
+  local h dn rel line id f t to k sn i
+  local -a sns=()
   h=$(here); dn=$(project_notes "$h")
-  # It may be gone from there (moved into this project): its notes are what counts
-  if [[ -d "$src" ]]; then src=${src:A}; else src=${src:a}; fi
-  [[ "$src/" == "$PROJECTS"/* || "$src/" == "$VAULT"/* ]] || die "$src is outside $PROJECTS and $VAULT"
-  sn=$(project_notes "$src")
-  [[ "$sn" != "$dn" ]] || die "$src has the same notes as this project ($dn): nothing to import"
-  [[ -d "$sn" ]] || die "$src has no notes ($sn): nothing to import (the path where the project was when Pi worked on it)"
-  move_layout "$sn"; move_layout "$dn"
-  [[ -e "$sn/.context/memory.md" || -d "$sn/.context/memory" || -d "$sn/tasks" || -e "$sn/current-task.md" ]] ||
-    die "$sn has no memory and no tasks: nothing to import"
+  for (( k = 1; k <= $#srcs; k++ )); do
+    # It may be gone from there (moved into this project): its notes are what counts
+    src=${srcs[k]}; if [[ -d "$src" ]]; then src=${src:A}; else src=${src:a}; fi; srcs[k]=$src
+    [[ "$src/" == "$PROJECTS"/* || "$src/" == "$VAULT"/* ]] || die "$src is outside $PROJECTS and $VAULT"
+    sn=$(project_notes "$src")
+    [[ "$sn" != "$dn" ]] || die "$src has the same notes as this project ($dn): nothing to import"
+    [[ -d "$sn" ]] || die "$src has no notes ($sn): nothing to import (the path where the project was when Pi worked on it)"
+    (( ! ${sns[(Ie)$sn]} )) || die "$src: its notes ($sn) are given twice"
+    move_layout "$sn"
+    [[ -e "$sn/.context/memory.md" || -d "$sn/.context/memory" || -d "$sn/tasks" || -e "$sn/current-task.md" ]] ||
+      die "$sn has no memory and no tasks: nothing to import"
+    sns+=("$sn")
+  done
+  move_layout "$dn"
   # --at: where its code is now (relative to this folder, or absolute)
   if [[ -n "$at" ]]; then
     [[ -d "$at" ]] || die "--at $at isn't a folder (relative to $PWD, or absolute)"
     at=${at:A}
   fi
   # The name: --as, else the name of the folder its code is in (now: --at); a-z, 0-9 and "-", like every topic
-  name=${name:-${${at:-$src}:t}}; name=${${(L)name}//[^a-z0-9]/-}
+  name=${name:-${${at:-${srcs[1]}}:t}}; name=${${(L)name}//[^a-z0-9]/-}
   while [[ "$name" == *--* ]]; do name=${name//--/-}; done
   name=${name#-}; name=${name%-}
-  [[ -n "$name" && "$name" != initial ]] || die "no usable name from '${src:t}': give one with --as"
-  if [[ -e "$dn/.context/memory/$name.md" || -e "$dn/tasks/$name" ]] && (( ! force )); then
-    die "$name was imported before ($dn/.context/memory/$name.md, $dn/tasks/$name): --force imports it again over that, --as another name next to it"
+  [[ -n "$name" && "$name" != initial ]] || die "no usable name from '${srcs[1]:t}': give one with --as"
+  local manifest="$dn/.context/state/imports/$name.txt"
+  if [[ -e "$dn/.context/memory/$name.md" || -e "$dn/tasks/$name" ]]; then
+    (( force )) || die "$name was imported before ($dn/.context/memory/$name.md, $dn/tasks/$name): --force imports it again (what that import made is replaced), --as another name next to it"
   fi
   if [[ -d "$dn/.context/state/merge.lock" && -n "$(find "$dn/.context/state/merge.lock" -maxdepth 0 -mmin -15 2>/dev/null)" ]]; then
     die "a memory update of this project is running (Pi's /memory stop, or wait a moment)"
   fi
+  # Again: what the last import of this name made goes, and only that (the list of it)
+  if (( force )); then
+    if [[ -f "$manifest" ]]; then
+      for f in ${(f)"$(<"$manifest")"}; do [[ "$f" == "$dn"/?* ]] && rm -rf -- "$f"; done
+    else                                       # imported before the list existed: its own files
+      rm -rf -- "$dn/.context/memory/$name.md" "$dn/.context/memory/$name-rules.md" "$dn/tasks/$name"
+    fi
+  fi
   # Where its code is, seen from here: the paths in its notes start there. A folder of this project
   # with its name wins over where it was (a clone of it, or the same moved in)
-  local code=${at:-$src}
+  local code=${at:-${srcs[1]}}
   if [[ "$code" == "$h" ]]; then rel="."
   elif [[ "$code/" == "$h"/* ]]; then rel="./${code#$h/}"
-  elif [[ -z "$at" && -d "$h/${src:t}" ]]; then rel="./${src:t}"
+  elif [[ -z "$at" && -d "$h/${srcs[1]:t}" ]]; then rel="./${srcs[1]:t}"
   else rel=$code; fi
-  mkdir -p "$dn/.context/memory" "$dn/tasks/$name"
-  local topics="$dn/.context/memory" n=0
-  # its memory, as one topic; links to its topics follow them
+  local topics="$dn/.context/memory" memo="$dn/.context/memory/$name.md" rules_out="$dn/.context/memory/$name-rules.md"
+  local -a made=("$memo") rules_from=()
+  local -i n=1 tasks=0
+  mkdir -p "$topics" "$dn/tasks/$name" "${manifest:h}"
   {
     print -r -- "# $name ($rel): what earlier sessions in its own project found out"
-    print -r -- "Imported $(date +%Y-%m-%d) from $sn. Paths below are relative to $rel."
+    print -r -- "Imported $(date +%Y-%m-%d) from ${(j:, :)sns}. Paths below are relative to $rel."
     print -r -- "Its rules: .context/memory/$name-rules.md (when there); its earlier tasks and reports: tasks/$name/."
-    print
-    if [[ -f "$sn/.context/memory.md" ]]; then
-      perl -0pe 's/<!--.*?-->//gs' "$sn/.context/memory.md" |
-        sed -E "s#(\.context/)?memory/([a-z0-9-]+)\.md#.context/memory/$name-\2.md#g"
-    else
-      print -r -- "(it had no memory of its own yet)"
-    fi
-  } >"$topics/$name.md"
-  n=1
-  for f in "$sn"/.context/memory/*.md(N); do
-    { print -r -- "> $name ($rel): paths in this file are relative to $rel"; print
-      sed -E "s#(\.context/)?memory/([a-z0-9-]+)\.md#.context/memory/$name-\2.md#g" "$f"; } >"$topics/$name-${f:t}"
-    (( ++n ))
-  done
-  # its rules, if anything is written in them (the template's hints don't count)
-  if [[ -f "$sn/.context/AGENTS.md" ]] && perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md" |
-       grep -qvE '^[[:space:]]*(#.*)?$|^[[:space:]]*[-*][[:space:]]*([A-Za-z ]+:)?[[:space:]]*$'; then
-    { print -r -- "# $name ($rel): its project rules, as they were in its own project"; print
-      perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md"; } >"$topics/$name-rules.md"
-    (( ++n ))
-  fi
-  # what was done: each task with its text, reports and the progress it ended with
-  local -A progress=()                      # task id -> its archived progress
-  if [[ -f "$sn/.context/state/tasks.tsv" ]]; then
-    for line in ${(f)"$(<"$sn/.context/state/tasks.tsv")"}; do
-      [[ "$line" == *$'\t'* ]] && progress[${line%%$'\t'*}]="$sn/.context/archive/${line#*$'\t'}_progress.md"
+  } >"$memo"
+  for (( k = 1; k <= $#sns; k++ )); do
+    sn=${sns[k]}
+    # its topics, each under a name of its own here; links to them follow
+    local -A target=()
+    for f in "$sn"/.context/memory/*.md(N); do
+      t=${f:t:r}; to="$name-$t"
+      for (( i = 2; i < 100; i++ )); do [[ -e "$topics/$to.md" ]] || break; to="$name-$t-$i"; done
+      target[$t]=$to
+      { print -r -- "> $name ($rel): paths in this file are relative to $rel"; print
+        relink "$f" target; } >"$topics/$to.md"
+      made+=("$topics/$to.md"); (( ++n ))
     done
-  fi
-  local tasks=0
-  for t in "$sn"/tasks/*(N/); do
-    id=${t:t}; to="$dn/tasks/$name/$id"; mkdir -p "$to"
-    cp -R "$t"/. "$to"/
-    [[ -n "${progress[$id]:-}" && -f "${progress[$id]}" ]] && cp "${progress[$id]}" "$to/progress.md"
-    (( ++tasks ))
+    # its memory: one part of the topic (with several projects, under where it came from)
+    { print
+      (( $#sns == 1 )) || print -r -- "## From ${srcs[k]} (its notes: $sn)"$'\n'
+      if [[ -f "$sn/.context/memory.md" ]]; then perl -0pe 's/<!--.*?-->//gs' "$sn/.context/memory.md" | relink - target
+      else print -r -- "(it had no memory of its own)"; fi
+    } >>"$memo"
+    # its rules, if anything is written in them (the template's hints don't count)
+    if [[ -f "$sn/.context/AGENTS.md" ]] && perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md" |
+         grep -qvE '^[[:space:]]*(#.*)?$|^[[:space:]]*[-*][[:space:]]*([A-Za-z ]+:)?[[:space:]]*$'; then
+      if (( ! $#rules_from )); then
+        print -r -- "# $name ($rel): its project rules, as they were in its own project" >"$rules_out"
+        made+=("$rules_out"); (( ++n ))
+      fi
+      { print; (( $#sns == 1 )) || print -r -- "## From ${srcs[k]}"$'\n'
+        perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md"; } >>"$rules_out"
+      rules_from+=("$sn")
+    fi
+    # what was done: each task with its text, reports and the progress it ended with
+    local -A progress=()                    # task id -> its archived progress
+    if [[ -f "$sn/.context/state/tasks.tsv" ]]; then
+      for line in ${(f)"$(<"$sn/.context/state/tasks.tsv")"}; do
+        [[ "$line" == *$'\t'* ]] && progress[${line%%$'\t'*}]="$sn/.context/archive/${line#*$'\t'}_progress.md"
+      done
+    fi
+    local -A seen=()                        # its task id -> the folder here
+    for t in "$sn"/tasks/*(N/); do
+      id=${t:t}; to=$(free_dir "$dn/tasks/$name/$id"); seen[$id]=$to
+      mkdir -p "$to"; cp -R "$t"/. "$to"/
+      [[ -n "${progress[$id]:-}" && -f "${progress[$id]}" ]] && cp "${progress[$id]}" "$to/progress.md"
+      made+=("$to"); (( ++tasks ))
+    done
+    # the task it was on: its text and progress so far
+    id=initial; [[ -s "$sn/.context/state/task-id" ]] && id=$(<"$sn/.context/state/task-id")
+    if [[ -f "$sn/current-task.md" || -f "$sn/.context/progress.md" ]]; then
+      if [[ -n "${seen[$id]:-}" ]]; then to=${seen[$id]}
+      else to=$(free_dir "$dn/tasks/$name/$id"); mkdir -p "$to"; made+=("$to"); (( ++tasks )); fi
+      [[ ! -f "$sn/current-task.md" ]] || cp "$sn/current-task.md" "$to/task.md"
+      [[ ! -f "$sn/.context/progress.md" ]] || cp "$sn/.context/progress.md" "$to/progress.md"
+    fi
   done
-  # the task it was on: its text and progress so far
-  id=initial; [[ -s "$sn/.context/state/task-id" ]] && id=$(<"$sn/.context/state/task-id")
-  if [[ -f "$sn/current-task.md" || -f "$sn/.context/progress.md" ]]; then
-    to="$dn/tasks/$name/$id"; mkdir -p "$to"
-    [[ ! -f "$sn/current-task.md" ]] || cp "$sn/current-task.md" "$to/task.md"
-    [[ ! -f "$sn/.context/progress.md" ]] || cp "$sn/.context/progress.md" "$to/progress.md"
-    [[ -d "$sn/tasks/$id" ]] || (( ++tasks ))
-  fi
+  print -rl -- $made >"$manifest"
   # the map in this project's rules
   local rules="$dn/.context/AGENTS.md"
   [[ -f "$rules" ]] || { [[ -f "$SB/agent/templates/AGENTS.md" ]] && cp "$SB/agent/templates/AGENTS.md" "$rules" || : >"$rules"; }
@@ -348,11 +383,27 @@ memory_import() {
     grep -qx '## Services' "$rules" || print -r -- $'\n## Services' >>"$rules"
     print -r -- "$line" >>"$rules"
   fi
-  print -r -- "imported $name from $sn into $dn:"
+  print -r -- "imported $name from ${(j:, :)sns} into $dn:"
   print -r -- "  memory: $n topic file(s) .context/memory/$name*.md"
   print -r -- "  tasks:  $tasks in tasks/$name/"
   print -r -- "  rules:  a line under \"## Services\" in $rules (pibox task edit rules)"
-  print -r -- "  the next Pi session here sees them; $sn stays as it is"
+  print -r -- "  the next Pi session here sees them; ${(j:, :)sns} stay(s) as it is"
+}
+
+# free_dir <path>: it, or <path>-2, -3… if it exists already
+free_dir() {
+  local p=$1 i=2
+  while [[ -e "$p" ]] && (( i < 1000 )); do p="$1-$i"; (( ++i )); done
+  print -r -- "$p"
+}
+
+# relink <file|-> <name of an assoc array: topic -> its name here>: the text, its links to topics
+# (memory/<t>.md, .context/memory/<t>.md) pointing at them here
+relink() {
+  local -A map=("${(@kvP)2}"); local k pairs=""
+  for k in ${(k)map}; do pairs+="$k=${map[$k]};"; done
+  P=$pairs perl -pe 'BEGIN { %m = map { split /=/, $_, 2 } grep { length } split /;/, $ENV{P} }
+    s{(?:\.context/)?memory/([a-z0-9-]+)\.md}{exists $m{$1} ? ".context/memory/$m{$1}.md" : $&}ge' "$1"
 }
 
 # Jira's and Confluence's address and token, asked once on a terminal (a skipped one is remembered in
@@ -2058,8 +2109,8 @@ run)                                        # Pi in a fresh container, in the cu
   exit $rc
   ;;
 
-memory)                                     # pibox memory import <project> [--as name] [--force]
-  [[ "${1:-}" == import && -n "${2:-}" ]] || die "usage: pibox memory import <path of a project> [--at folder] [--as name] [--force]"
+memory)                                     # pibox memory import <project>… [--at folder] [--as name] [--force]
+  [[ "${1:-}" == import && -n "${2:-}" ]] || die "usage: pibox memory import <path of a project>… [--at folder] [--as name] [--force]"
   memory_import "${@:2}"
   ;;
 
