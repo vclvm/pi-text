@@ -10,7 +10,7 @@ tool is there, read them first, with `linked: true` when the task points at rela
 are part of the task. Confluence pages the task links: read them with `confluence_page`, if it is there.
 
 Don't change any file of the repository. Read the code the task touches, then write exactly one
-file `designs/<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_design.md` in the project's notes folder with:
+file `<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_design.md` in the current task's folder (`tasks/<id>/` of the notes folder, named in `<project_notes>`) with:
 
 1. Task understanding
 2. Current state (the code as it is, with file paths)

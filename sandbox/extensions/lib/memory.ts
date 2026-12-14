@@ -1,20 +1,22 @@
 /**
  * The project's memory, kept in its notes folder (project-context.ts wires this into Pi; this folder
  * has no index.ts, so Pi doesn't load it as an extension). Two lifetimes:
- *  - memory.md and memory/<topic>.md live as long as the project: `pibox task new` doesn't touch them
- *  - task-progress.md lives as long as the task: `pibox task new` moves it into history/
+ *  - .context/memory.md and .context/memory/<topic>.md live as long as the project: `pibox task new`
+ *    doesn't touch them
+ *  - .context/progress.md lives as long as the task: `pibox task new` moves it into .context/archive/
  *
  * Nothing here depends on the model remembering to write. Each session leaves a record in
- * .memory/pending/, and one request turns what happened into memory: when the session has been idle
+ * .context/state/pending/, and one request turns what happened into memory: when the session has been idle
  * for a while, when it quits, and otherwise when the next session starts. So a killed container loses
  * nothing. The record also holds hashes of the files the session read or changed, taken at that moment: that is how changes made
  * later, with or without git, show up as "memory may be out of date".
  *
- * .memory/state.json   last update, the hash of memory.md, known files, how far each session is merged
- * .memory/task-id      the current task; `pibox task new` changes it
- * .memory/tasks.tsv    <task id> TAB <its archive's timestamp>, written by `pibox task new`
- * .memory/versions/    the files as they were before each update
- * .memory/foreign-edit touched when memory.md turned out changed by something else than an update;
+ * In .context/state/ (lib/layout.ts has every path):
+ *   state.json   last update, the hash of memory.md, known files, how far each session is merged
+ *   task-id      the current task; `pibox task new` changes it
+ *   tasks.tsv    <task id> TAB <its archive's timestamp>, written by `pibox task new`
+ *   versions/    the files as they were before each update
+ *   foreign-edit touched when memory.md turned out changed by something else than an update;
  *                      the next update would hide it, so `pibox review` asks about it
  */
 import { execFileSync } from "node:child_process";
@@ -23,6 +25,8 @@ import {
   appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { archiveDir, contextDir, inboxDir, memoryPath, progressPath, scratchDir, stateDir, taskDir, taskPath, topicRef, topicsDir } from "./layout.ts";
+import { stamp } from "./prompts.ts";
 
 export const DEFAULT_MEMORY_CHARS = 20000;
 const PROGRESS_CHARS = 8000;
@@ -75,11 +79,9 @@ export type Ask = (system: string, user: string) => Promise<{
   slow?: boolean;                   // the time ran out: the next session would likely wait for it too
 }>;
 
-const dir = (notes: string) => join(notes, ".memory");
+const dir = stateDir;
 const pendingDir = (notes: string) => join(dir(notes), "pending");
-export const memoryPath = (notes: string) => join(notes, "memory.md");
-export const progressPath = (notes: string) => join(notes, "task-progress.md");
-export const topicsDir = (notes: string) => join(notes, "memory");
+export { memoryPath, progressPath, topicsDir };
 
 const text = (path: string): string => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -109,10 +111,10 @@ export function taskId(notes: string): string {
 
 /** Where a task's files are: the live ones for the current task, the archive for an earlier one. */
 export function taskFiles(notes: string, task: string): { task: string; progress: string } | null {
-  if (task === taskId(notes)) return { task: join(notes, "current-task.md"), progress: progressPath(notes) };
+  if (task === taskId(notes)) return { task: taskPath(notes), progress: progressPath(notes) };
   for (const line of text(join(dir(notes), "tasks.tsv")).split("\n")) {
     const [id, ts] = line.split("\t");
-    if (id === task && ts) return { task: join(notes, "history", `${ts}_task.md`), progress: join(notes, "history", `${ts}_progress.md`) };
+    if (id === task && ts) return { task: join(taskDir(notes, id), "task.md"), progress: join(archiveDir(notes), `${ts}_progress.md`) };
   }
   return null;
 }
@@ -227,11 +229,11 @@ Keep it under ${limit} characters (now: ${current}). When it gets close, move de
 </memory>
 
 <topic name="short-name">
-The whole text of memory/short-name.md: details of one subsystem or subject, which the agent reads when it works on that subject. The name uses a-z, 0-9 and "-". One block per topic that changes.
+The whole text of the topic file short-name.md: details of one subsystem or subject, which the agent reads when it works on that subject. The name uses a-z, 0-9 and "-". One block per topic that changes.
 </topic>
 
 <progress>
-The whole new task-progress.md: what lives as long as the current task. What is done, what is next, what was tried and failed. Under ${PROGRESS_CHARS} characters. Written so that someone continuing in a fresh session knows where to pick up.
+The whole new progress of the task: what lives as long as the current task. What is done, what is next, what was tried and failed. Under ${PROGRESS_CHARS} characters. Written so that someone continuing in a fresh session knows where to pick up.
 </progress>
 
 Rules:
@@ -267,18 +269,18 @@ export function parseUpdate(reply: string, limit: number): Update | null {
 
 export function topicNames(notes: string): string[] {
   try {
-    return readdirSync(topicsDir(notes)).filter((n) => n.endsWith(".md")).sort().map((n) => `memory/${n}`);
+    return readdirSync(topicsDir(notes)).filter((n) => n.endsWith(".md")).sort().map(topicRef);
   } catch {
     return [];
   }
 }
 
-/** Keep the files as they are now in .memory/versions/<ts>/, for `pibox review` and for undoing. */
+/** Keep the files as they are now in .context/state/versions/<ts>/, for `pibox review` and for undoing. */
 function keepVersions(notes: string, stamp: string, files: string[]) {
   const root = join(dir(notes), "versions");
   for (const f of files) {
     if (!existsSync(f)) continue;
-    const to = join(root, stamp, relative(notes, f).split(sep).join("__"));
+    const to = join(root, stamp, relative(contextDir(notes), f).split(sep).join("__"));
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, readFileSync(f));
   }
@@ -335,7 +337,7 @@ export function waitingSessions(notes: string): number {
 }
 
 /** Leave everything the sessions did so far out of the memory, without asking the model: what
- *  deleting .memory/pending did by hand, but the files they rest on are still recorded. Later work of
+ *  deleting the pending records did by hand, but the files they rest on are still recorded. Later work of
  *  a session still running counts as usual. null: a pass holds the lock, stop it first. */
 export function skipSessions(notes: string): number | null {
   const release = lock(notes);
@@ -358,14 +360,8 @@ export function skipSessions(notes: string): number | null {
   }
 }
 
-/** A file name stamp like `date +%Y-%m-%d_%H-%M-%S` gives (what `pibox task new` uses), in local time. */
-export function stamp(now = new Date()): string {
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_` +
-    `${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}`;
-}
-
-/** What `pibox task new` does, for /task new: current-task.md and task-progress.md go to history/,
+/** What `pibox task new` does, for /task new: the task's text goes into its folder tasks/<id>/task.md,
+ *  its progress into .context/archive/,
  *  the task gets a new id (sessions of the old one still merge into its archive), and the template
  *  (if given) becomes the new current-task.md; without it there is no current task, so the user's
  *  messages are the task. The memory stays. null: a memory update holds the lock, stop it first. */
@@ -374,19 +370,22 @@ export function newTask(notes: string, template: string | null, now = new Date()
   const release = lock(notes);
   if (!release) return null;
   try {
-    for (const d of ["designs", "implemented", "reviews", "tests", "investigations", "context", "history"]) {
-      mkdirSync(join(notes, d), { recursive: true });
-    }
+    const archive = archiveDir(notes), old = taskId(notes);
     let ts = stamp(now);
-    for (let n = 1; existsSync(join(notes, "history", `${ts}_task.md`)) || existsSync(join(notes, "history", `${ts}_progress.md`)); n++) {
+    for (let n = 1; existsSync(taskDir(notes, ts)) || existsSync(join(archive, `${ts}_progress.md`)); n++) {
       ts = `${stamp(now)}-${n}`;                        // twice within a second
     }
     const out = { archived: null as string | null, progress: null as string | null };
-    const task = join(notes, "current-task.md");
-    if (existsSync(task)) renameSync(task, out.archived = join(notes, "history", `${ts}_task.md`));
-    if (existsSync(progressPath(notes))) renameSync(progressPath(notes), out.progress = join(notes, "history", `${ts}_progress.md`));
+    for (const d of [inboxDir(notes), archive, scratchDir(notes), taskDir(notes, old), taskDir(notes, ts)]) mkdirSync(d, { recursive: true });
+    const task = taskPath(notes);
+    if (existsSync(task)) {
+      let to = join(taskDir(notes, old), "task.md");
+      for (let n = 2; existsSync(to); n++) to = join(taskDir(notes, old), `task-${n}.md`);
+      renameSync(task, out.archived = to);
+    }
+    if (existsSync(progressPath(notes))) renameSync(progressPath(notes), out.progress = join(archive, `${ts}_progress.md`));
     const tasks = join(dir(notes), "tasks.tsv");
-    appendFileSync(tasks, `${taskId(notes)}\t${ts}\n`);
+    appendFileSync(tasks, `${old}\t${ts}\n`);
     writeAtomic(join(dir(notes), "task-id"), `${ts}\n`);
     if (template !== null) writeFileSync(task, template);
     return out;

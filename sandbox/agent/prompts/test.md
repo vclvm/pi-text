@@ -13,7 +13,7 @@ are part of the task. Confluence pages the task links: read them with `confluenc
 Don't change the code under test. Run the tests that cover the change first, then a wider run if
 it is cheap. If a test fails, find the cause from the evidence (output, code), not by guessing.
 
-Write `tests/<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_test.md` in the notes folder:
+Write `<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_test.md` in the current task's folder (`tasks/<id>/` of the notes folder, named in `<project_notes>`):
 1. Scope chosen and why
 2. Commands run
 3. Results

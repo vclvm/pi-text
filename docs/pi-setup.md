@@ -582,30 +582,75 @@ After a session: `pibox review` (§7.3).
 
 ### 7.2 Tasks, project rules and reports outside the repository
 
-Every project has a folder in `folders.notes` (default `~/.projects_workspace`): its path under your home
-folder, at the root of its git repository, so `~/Projects/api` (or Pi started in
-`~/Projects/api/module`) → `~/.projects_workspace/Projects/api`. `pibox run` creates it and tells Pi
+Every project has a folder in `folders.notes` (default `~/.projects_workspace`): its path under
+`folders.projects`, at the root of its git repository, so `~/Projects/api` (or Pi started in
+`~/Projects/api/module`) → `~/.projects_workspace/api`. Pi started in `~/Projects` itself gets
+`~/.projects_workspace/Projects`, in the vault `~/.projects_workspace/.vault/<path under it>`.
+Before, the path was the one under your home folder (`~/.projects_workspace/Projects/api`):
+`pibox init` moves such folders one level up while the VM is stopped, and until then they are
+used where they are. `pibox run` creates it and tells Pi
 (`PI_PROJECT_NOTES`). Notes, plans and reports go there: the repository gets only code, tests and
 docs you asked for, and nobody has to touch `.gitignore`.
 
+Its root holds what you write and read; the harness keeps its own files in `.context/`
+([sandbox/extensions/lib/layout.ts](../sandbox/extensions/lib/layout.ts)):
+
+```
+~/.projects_workspace/api/
+├── current-task.md        you: the current task
+├── inbox/                 you, for the agent: logs, dumps, exports the task names
+├── tasks/<task id>/       one folder per task: its reports (<date>_<time>_<2-3 words>_<kind>.md),
+│                          and task.md, its text, once a new task replaced it
+└── .context/              the harness: AGENTS.md (the project's rules), memory.md and memory/,
+                           progress.md, prompt.txt, scratch/ (the agent's working notes),
+                           archive/ (earlier tasks' progress, the prompts), state/
+```
+
+A task's id is when `pibox task new` (or `/task new`) created it; the tasks before the first one
+share `tasks/initial/`. A folder of the earlier layout (`AGENTS.md`, `memory.md`, `history/`,
+`.memory/` in the root, the reports in `designs/`, `reviews/`, …) is moved into this one by
+`pibox run`, `pibox task` and `pibox shell` for their project, and by `pibox init` for every
+project while the VM is stopped: the reports go into the folder of the task that ran at the time
+in their names, `context/` becomes `inbox/`. Nothing is overwritten.
+
 ```bash
 cd ~/Projects/api
-pibox task new          # current-task.md and AGENTS.md from the templates (an old task goes to history/)
+pibox task new          # current-task.md and .context/AGENTS.md from the templates (an old task goes to tasks/<id>/)
 pibox task edit         # the task: goal, expected behaviour, in/out of scope, acceptance, where to look
-pibox task edit rules   # AGENTS.md: build and test commands, conventions, an example test, what not to do
-pibox task edit memory  # memory.md, if the automatic memory got something wrong
+pibox task edit rules   # .context/AGENTS.md: build and test commands, conventions, an example test, what not to do
+pibox task edit memory  # .context/memory.md, if the automatic memory got something wrong
 pibox task              # where the folder is, whether a task is written
 pibox run
 ```
 
+**One project that includes others** (a folder of all the services, for cross-cutting work) can
+take over what was learned and done in each of them as a project of its own:
+
+```bash
+cd ~/Projects/all-services
+pibox memory import ~/Projects/orders      # [--at folder] [--as ord] [--force]
+pibox memory import ~/Projects/billing --at backend/billing               # its code is there now
+```
+
+It copies, and leaves the other project's notes as they are: its memory becomes the topic
+`.context/memory/orders.md` (the agent sees the name in every request and reads it when it
+works on that service; links to its topics follow them), its topics `orders-<topic>.md`,
+its rules `orders-rules.md`, its tasks with their texts, reports and final progress
+`tasks/orders/<id>/`, the task it was on included. A line under `## Services` in this
+project's rules says where the service is (`./orders` when this project has a folder of
+that name) and what to read. The path given is where the service was when Pi worked on it; it may
+have moved into this project since. `--at` says where its code is now, relative to the current
+folder: the paths in its memory start there, and its name (unless `--as`) is that folder's. `--force` imports it again (its line in the rules is replaced),
+`--as` gives it another name.
+
 From inside a running Pi, `/task new` does what `pibox task new` does and more: it stops the agent
-if it is working (on the old task, say), archives `current-task.md` and `task-progress.md` into
-`history/`, puts the template in their place and starts a new session, so neither the files nor the
+if it is working (on the old task, say), files `current-task.md` into its task's folder and the
+progress into `.context/archive/`, puts the template in their place and starts a new session, so neither the files nor the
 old conversation pull the agent back. The memory stays; `/memory skip` leaves the old sessions out of
 it too. `/task` alone says where the task is.
 
 - **The task and the rules go with every request.** [sandbox/extensions/project-context.ts](../sandbox/extensions/project-context.ts)
-  reads `AGENTS.md` and `current-task.md` before every run and puts them into the system prompt
+  reads `.context/AGENTS.md` and `current-task.md` before every run and puts them into the system prompt
   (section `<project_notes>`), so an edited task counts from your next message. The templates keep
   their hints in `<!-- … -->`, which is left out; a file with only headings counts as not written.
   Concrete beats long: "Out of scope: no database in the test" and "like `OrderControllerTest`"
@@ -621,14 +666,14 @@ it too. `/task` alone says where the task is.
 
   | File | Lives as long as | Holds | `pibox task new` |
   |---|---|---|---|
-  | `memory.md` | the project | what it is, commands that work, decisions and why, pitfalls | stays |
-  | `memory/<topic>.md` | the project | details of one subject; the agent reads them when needed | stays |
-  | `task-progress.md` | the task | what is done, what is next, what failed | moves to `history/` with the task |
-  | `current-prompt.txt` | the run | the prompt being worked on, with what you sent while it ran | not touched: it moves to `history/<time>_prompt.txt` when the run ends, or `_prompt_unfinished.txt` if it was stopped, failed or killed |
+  | `.context/memory.md` | the project | what it is, commands that work, decisions and why, pitfalls | stays |
+  | `.context/memory/<topic>.md` | the project | details of one subject; the agent reads them when needed | stays |
+  | `.context/progress.md` | the task | what is done, what is next, what failed | moves to `.context/archive/` |
+  | `.context/prompt.txt` | the run | the prompt being worked on, with what you sent while it ran | not touched: it moves to `.context/archive/<time>_prompt.txt` when the run ends, or `_prompt_unfinished.txt` if it was stopped, failed or killed |
 
-  `memory.md` and `task-progress.md` go with every request, so they cost tokens each time; an
+  The memory and the progress go with every request, so they cost tokens each time; an
   exploration read again costs more, because its output stays in the conversation as well.
-  `extensions.memory_chars` sets the size of `memory.md` (0 turns all of this off). A session that
+  `extensions.memory_chars` sets the size of the memory (0 turns all of this off). A session that
   ends before its task is replaced still counts: its progress goes to the archive of its own task.
 - **The memory requests are not the agent.** They run in the background, also while Pi sits idle and
   right after it starts: Pi's footer shows `📝 project memory: …` while one runs, and `pibox diag`
@@ -636,7 +681,7 @@ it too. `/task` alone says where the task is.
   tool call says nothing about the agent's work. In Pi, `/memory` tells what waits, `/memory stop`
   cancels the update running now (the bridge drops its request to the router at once; the sessions
   wait for the next pass), `/memory skip` leaves the work done so far out of the memory without
-  asking the model (what deleting `.memory/pending` used to do; after a session that went the wrong
+  asking the model (what deleting `.context/state/pending` used to do; after a session that went the wrong
   way, so its progress doesn't steer the next one), `/memory off` / `on` turns the updates off for
   this session.
 - **New session or `pibox run -c`?** New by default: for a new task, and for the next stage of the
@@ -650,16 +695,16 @@ it too. `/task` alone says where the task is.
 - **Memory is a way into later sessions, so it is guarded.** Text the agent reads on the web or in a
   repository could end up in the summary and then in every later prompt. Tool output stays out of
   what the update reads (except failed commands), and the prompt marks memory as data, not
-  instructions. The agent can't `write` or `edit` `AGENTS.md`, `current-task.md`,
-  `task-progress.md`, `memory.md`, `memory/` or `.memory/`, and a bash command writing to them asks
+  instructions. The agent can't `write` or `edit` `current-task.md` or anything in `.context/`
+  except its own `.context/scratch/`, and a bash command writing to them asks
   you. This is defense in depth, not a boundary: a script could still write there. So
-  `.memory/versions/` keeps the last 30 versions, and `pibox review` warns when `memory.md` was
+  `.context/state/versions/` keeps the last 30 versions, and `pibox review` warns when the memory was
   changed by anything but the update (your own edits included).
 - **The task describes the problem, the command the step.** `current-task.md` says what you want
   (a change, a bug, a question) with its scope, acceptance criteria and context: error messages,
   log lines, the ticket, what was tried. It is easier to write there than in Pi's input line, and
   as part of the system prompt it doesn't fade after half an hour of work. Long logs go into
-  `context/` of the notes folder, named in the task. For a quick job skip the file and just ask.
+  `inbox/` of the notes folder, named in the task. For a quick job skip the file and just ask.
 - **Commands for the steps**, prompt templates in [sandbox/agent/prompts](../sandbox/agent/prompts):
   `/design [focus]`, `/implement [instructions]`, `/review [focus]`, `/test [what]` on the current
   task, and `/investigate [question]` for a bug's cause or "how and why does this work" (without
@@ -667,8 +712,8 @@ it too. `/task` alone says where the task is.
   how, the command says what kind of work it is and what it delivers, and its defaults count only
   where the task says nothing. So a task "review this branch against master" is what `/review`
   reviews; a task that names nothing gets the branch's work against the default branch plus
-  uncommitted changes. Each writes one report into `designs/`, `implemented/`, `reviews/`,
-  `tests/` or `investigations/` of the notes folder (named `<date>_<time>_<2-3 words>_<kind>.md`)
+  uncommitted changes. Each writes one report into the current task's folder `tasks/<id>/` of the
+  notes folder (named `<date>_<time>_<2-3 words>_<kind>.md`, kind: design, implement, review, test, investigation)
   and answers with a short verdict and the file's path. A review report opens with its context:
   what was compared, what the task and its tickets ask, what the changes do, what was verified
   (commands run and their result); the findings come after. `/design`, `/review` and `/investigate`
@@ -1005,7 +1050,7 @@ request that re-sends the whole conversation, so fewer and smaller turns save re
 They keep the model on the task (the smallest change, the project's own patterns, isolated
 tests, sources rather than build output) and put notes and reports into the project's notes folder
 outside the repository (§7.2). For long tasks they ask for small steps, a plan with findings in
-`notes/<task>.md` there, and long results (reports) written into files section by section, never as one huge
+`.context/scratch/<task>.md` there, and long results (reports) written into files section by section, never as one huge
 reply: one reply has a hard output limit (`maxTokens`, shared with thinking), and a reply that hits
 it is cut off mid-sentence. The file is ~1300 tokens, sent with every request; delete the mount in
 `compose.yaml` if you don't want it.
@@ -1348,8 +1393,11 @@ Implement PAY-12 from Jira, and take its linked tickets into account.
   which adds `Authorization` to requests to `jira_url`'s host and to no other. A token
   `email:api-token` (Jira Cloud) goes as Basic, any other as Bearer (a personal access token of Jira
   Server / Data Center). `pibox config` shows only that it is set.
-- **Read-only.** The proxy lets only `GET` through, so nothing in Jira can be changed, whatever the
-  token may do. Prefer a read-only token anyway.
+- **Read-only.** The proxy lets only `GET` through, and on Jira's host only its REST API
+  (`<context path>/rest/api/…`, `/rest/agile/…`; Confluence: `/rest/api/…`): old web actions
+  (`/secure/…Action.jspa`) that might change something on a GET are refused (403), so nothing in
+  Jira can be changed, whatever the token may do. Prefer a read-only token anyway. The rules are
+  tested in `sandbox/test/test_egress_policy.py`.
 - **Encrypted.** The agent asks for `http://` like every other request (§4.6); with an `https://`
   `jira_url` the proxy itself connects to Jira over HTTPS, through the proxy on your Mac as a
   `CONNECT` tunnel, so the token never travels in plain text. An `http://` `jira_url` with a token
@@ -1377,6 +1425,30 @@ is reachable without approval, and the text is data. When Jira and Confluence sh
 (`corp.example/jira`, `corp.example/wiki`), the longer matching context path decides which token
 a request gets; a request outside both gets none. The commands read the pages the task links.
 
+### 9.6 `sandbox/extensions/changes.ts`: what the agent changed, undo, and the project's check
+
+- **Snapshots, outside your repository.** Before each of your prompts the project's files are
+  snapshot into shadow git repositories in the notes folder (`.context/shadow/`), one per
+  repository: a folder of several services gets one per service, since git keeps a repository
+  inside another as a mere link. Each `.gitignore` counts. Your `.git` is never touched: no
+  commit, branch, stash or object; committing stays yours.
+- **`/changes [run|task]`**: the files changed since your last prompt (or since the task began),
+  `+` new, `~` changed, `-` gone, and the whole diff in `tasks/<id>/<time>_changes.patch`.
+- **`/undo [run|task]`**: after asking, puts the files back as they were then; what was created
+  since goes. It takes a snapshot first, so `/undo` right after brings the files back. The agent
+  is told which files went back, so it reads them again before editing. Only while it is idle.
+- **The check: the exit code decides, not the model.** Under `## Check` in the project's rules
+  (`pibox task edit rules`; the agent can't change them) you write commands, one per line, e.g.
+  `mvn -B -q -o -pl "$MODULES" -am test`. When a run that changed files is about to end, they
+  run in the project's root in order until one fails, with `$CHANGED_FILES` (the changed files)
+  and `$MODULES` (the folders of the build files nearest to them, comma-separated). A failure goes
+  back to the agent with the end of its output and the run goes on, at most
+  `PI_CHECK_RETRIES` (2) times; then it is over to you. A run that changed nothing (a question,
+  an analysis) isn't checked. `/check` says what runs, `/check off`/`on` for this session,
+  `/check run` runs it now. Timeout: `PI_CHECK_TIMEOUT` (900 s).
+- Tested in `sandbox/test/snapshots.test.ts` on real repositories: a folder of services, ignored
+  files, undo and undo again, the user's `.git` unchanged.
+
 ## 10. The `pibox` command
 
 [bin/pibox](../bin/pibox), a zsh script. `pibox help` lists the commands:
@@ -1389,7 +1461,8 @@ a request gets; a request outside both gets none. The commands read the pages th
 | `config` | Print the settings in effect, secrets masked |
 | `up` | Start the VM (restarted when `pibox setup` changed its settings), install sysbox if needed (mode `sysbox`), build the images, start bridge, proxy and the agent's Docker engine, always as new containers (they mount files `init`/`setup` replace) (§6.7) |
 | `run [args]` | Pi in a fresh container, in the current folder; `args` go to Pi (§7.1) |
-| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` archives the current task and its progress into `history/`, the memory stays (§7.2); in Pi: `/task new` |
+| `memory import <project> [--at folder] [--as name] [--force]` | In a project that includes another one: its memory, rules and tasks become this project's topics `.context/memory/<name>*.md` and `tasks/<name>/`, with a line in this project's rules (§7.2) |
+| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` files the current task into `tasks/<id>/` and its progress into `.context/archive/`, the memory stays (§7.2); in Pi: `/task new` |
 | `approve` | The approval console of the proxy; detach with Ctrl-P Ctrl-Q (§7.1) |
 | `log` | Follow the web journal |
 | `shell [args]` | A bash shell in the agent's container without Pi, in the current folder: try what the agent could do |

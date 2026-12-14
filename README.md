@@ -124,3 +124,18 @@ projects, and must not be able to change the code that holds the key or defines 
 
 The bridge is also usable on its own, with Pi on any machine: [bridge/README.md](bridge/README.md).
 Its tests: `cd bridge && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q`.
+
+## Tests
+
+All of them run on every push (`.github/workflows/test.yml`); locally:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r bridge/requirements-dev.txt -r sandbox/requirements-dev.txt
+(cd bridge && ../.venv/bin/python -m pytest -q)                      # the bridge
+.venv/bin/python -m pytest -q sandbox/test/test_egress_policy.py     # the web policy: what the agent may send
+node --experimental-strip-types --test sandbox/test/*.test.ts        # the Pi extensions
+zsh sandbox/test/pibox.test.zsh                                      # pibox: init, task, memory import, init --ask
+```
+
+`pibox.test.zsh` needs zsh, yq, curl, python3 and perl, and nothing else: a temporary home folder,
+a stand-in `colima` and a local HTTP server in place of Jira and the Mac's proxy.

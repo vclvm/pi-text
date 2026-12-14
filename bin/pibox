@@ -53,6 +53,11 @@ Run:
   run [--allow-search] [args]
                  Pi in a fresh container, in the current folder (args go to pi); --allow-search:
                  web_search, web_fetch and the agent's other GET requests without approval, this run only
+  memory import <project> [--at folder] [--as name] [--force]
+                 in a project that includes another one (a service in a folder of all services): the
+                 other's memory, rules and finished tasks become this project's: topics
+                 .context/memory/<name>*.md, tasks/<name>/<id>/, a line in its rules; the other stays as
+                 it is. <project>: where it was when Pi worked on it; --at: where its code is now
   task [new|edit [rules|memory]]
                  the project's task, rules and memory, outside its repository (folders.notes/<path under
                  ~>): new archives the task with its progress and starts one from the template, the
@@ -118,8 +123,17 @@ cmd_init() {
   local existed=0; [[ -e "$CONFIG" ]] && existed=1
   update_config "$src/sandbox/config.yaml"
   ask_services "${1:-}"
-  if [[ -z "$(yq '.folders.notes // ""' "$CONFIG")" ]]; then      # only the default folder moves
-    move_notes "$(yq '.vm.profile // "pi"' "$CONFIG")" || true
+  local profile notes p; profile=$(yq '.vm.profile // "pi"' "$CONFIG"); notes=$(yq '.folders.notes // ""' "$CONFIG")
+  [[ -n "$notes" ]] || move_notes "$profile" || true                # only the default folder moves
+  notes=${notes:-$HOME/.projects_workspace}; notes=${~notes}
+  local projects vault; projects=$(yq '.folders.projects // ""' "$CONFIG"); vault=$(yq '.folders.vault // ""' "$CONFIG")
+  [[ -z "$projects" || "$projects" == /Users/you/* ]] || flatten_notes "$notes" "${~projects}" "${~vault}" "$profile"
+  if [[ -d "$notes" && -n "$(old_layouts "$notes")" ]]; then
+    if vm_on "$profile"; then
+      print -r -- "the projects' notes get a new layout (.context/, inbox/): each moves on its next pibox run or pibox task"
+    else
+      for p in ${(f)"$(old_layouts "$notes")"}; do move_layout "$p"; done
+    fi
   fi
   if (( existed )); then                    # the values themselves; placeholders and folders: pibox check
     ( load_config ) >/dev/null && print "the settings in $CONFIG are valid" ||
@@ -139,17 +153,206 @@ cmd_init() {
 # moves the old one with every project's task, memory and history in it, if it has anything, the
 # new one isn't there yet and folders.notes doesn't name a folder of its own. Not while the VM runs:
 # it shares the folder with the containers. 0 = moved; 1 = not (nothing to move, or said why).
+vm_on() { have colima && colima status -p "$1" >/dev/null 2>&1 }   # vm_on <profile>: before load_config too
+
 move_notes() {
   local old="$HOME/.pi-workspace" new="$HOME/.projects_workspace"
   [[ -d "$old" && ! -e "$new" ]] || return 1
   if [[ -z "$(ls -A "$old" 2>/dev/null)" ]]; then rmdir "$old" 2>/dev/null || true; return 1; fi
-  if have colima && colima status -p "$1" >/dev/null 2>&1; then
+  if vm_on "$1"; then
     warn "the notes folder is now ~/.projects_workspace, but the VM is running and shares ~/.pi-workspace with the containers: pibox down --vm, then pibox init (or pibox setup) moves it; until then ~/.pi-workspace stays in use"
     return 1
   fi
   mv "$old" "$new"
   touch "$CONFIG"                            # the generated files still name the old folder: pibox run asks for setup
   print -r -- "moved the notes folder with the projects' tasks, memory and history: ~/.pi-workspace → ~/.projects_workspace"
+}
+
+# A project's notes folder: what people write and read in its root (current-task.md, inbox/, and
+# tasks/<task id>/ with each task's reports and, once replaced, its text), the harness's own files in
+# .context/ (sandbox/extensions/lib/layout.ts; keep the two in step). move_layout <folder> moves a
+# folder of the earlier layout, where they were all in the root and the reports in one folder per
+# kind; pibox run, task and shell do it for their project, pibox init for every project while the VM
+# is stopped. Nothing is overwritten.
+LAYOUT_MOVES=(AGENTS.md AGENTS.md  memory.md memory.md  memory memory  task-progress.md progress.md
+              current-prompt.txt prompt.txt  notes scratch  history archive  .memory state)
+REPORT_KINDS=(designs implemented reviews tests investigations)
+move_layout() {
+  local n=$1 c=$1/.context from to moved=0 kind f name ts id dest k
+  [[ -d "$n" ]] || return 0
+  for from to in $LAYOUT_MOVES; do
+    [[ -e "$n/$from" ]] || continue
+    if [[ -e "$c/$to" ]]; then warn "$n/$from stays where it is: $c/$to exists already"; continue; fi
+    mkdir -p "$c"; mv "$n/$from" "$c/$to"; moved=1
+  done
+  if [[ -d "$n/context" && ! -e "$n/inbox" ]]; then mv "$n/context" "$n/inbox"; moved=1; fi
+  # The tasks in order: "initial", then each one `pibox task new` started (its id is when)
+  local -a ids=(initial); local -A ended=()     # archive time -> the task that ended then
+  if [[ -f "$c/state/tasks.tsv" ]]; then
+    for f in ${(f)"$(<"$c/state/tasks.tsv")"}; do
+      [[ "$f" == *$'\t'* ]] || continue
+      ended[${f#*$'\t'}]=${f%%$'\t'*}; ids+=("${f#*$'\t'}")
+    done
+  fi
+  # task_at <time>: the task that ran then, in $REPLY
+  task_at() { local x; REPLY=initial; for x in ${ids[2,-1]}; do [[ ! "$x" > "$1" ]] && REPLY=$x; done; return 0 }
+  # archived tasks: .context/archive/<ts>_task.md is the text of the task that ended at <ts>
+  for f in "$c"/archive/*_task.md(N); do
+    ts=${${f:t}%_task.md}
+    if (( ${+ended[$ts]} )); then id=${ended[$ts]}; else task_at "$ts"; id=$REPLY; fi
+    dest="$n/tasks/$id/task.md"; for (( k = 2; k < 100; k++ )); do [[ -e "$dest" ]] || break; dest="$n/tasks/$id/task-$k.md"; done
+    mkdir -p "${dest:h}"; mv "$f" "$dest"; moved=1
+  done
+  # reports: by the time in their names (or of the file), into the folder of the task that ran then
+  for kind in $REPORT_KINDS; do
+    [[ -d "$n/$kind" ]] || continue
+    for f in "$n/$kind"/*(ND); do
+      name=${f:t}
+      if [[ "$name" == [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9]* ]]; then ts=${name[1,19]}
+      else ts=$(date -r "$f" +%Y-%m-%d_%H-%M-%S); fi
+      task_at "$ts"; dest="$n/tasks/$REPLY/$name"
+      for (( k = 2; k < 100; k++ )); do
+        [[ -e "$dest" ]] || break
+        if [[ "$name" == *.* ]]; then dest="$n/tasks/$REPLY/${name%.*}-$k.${name##*.}"; else dest="$n/tasks/$REPLY/$name-$k"; fi
+      done
+      mkdir -p "${dest:h}"; mv "$f" "$dest"; moved=1
+    done
+    rmdir "$n/$kind" 2>/dev/null || warn "$n/$kind isn't empty: left where it is"
+  done
+  (( ! moved )) || print -r -- "new layout in $n: reports by task in tasks/, the harness's files in .context/, your files for the agent in inbox/"
+}
+
+# Every project's notes folder still in the earlier layout, under the notes root $1.
+old_layouts() {
+  find "$1" -mindepth 1 \( -name .context -prune -o -name tasks -prune \) -o \( \( -name .memory -o -name AGENTS.md \
+    -o -name memory.md -o -name task-progress.md -o -name history -o -name designs -o -name reviews -o -name implemented \
+    -o -name investigations \) -print \) 2>/dev/null | sed 's|/[^/]*$||' | sort -u
+}
+
+# pibox memory import <project> [--at folder] [--as name] [--force], run in the project that includes it (a folder
+# of all services, say): what was learned and done in the other project's own notes becomes this
+# one's, copied (the other stays as it is):
+#   .context/memory.md          → .context/memory/<name>.md, a topic: the agent sees its name in every
+#                                 request and reads it when it works on that part; links to the other's
+#                                 topics follow them
+#   .context/memory/<t>.md      → .context/memory/<name>-<t>.md
+#   .context/AGENTS.md          → .context/memory/<name>-rules.md, if anything is written in it
+#   tasks/<id>/, current task   → tasks/<name>/<id>/ (task.md, its reports, progress.md: what was done)
+# and a line under "## Services" in this project's rules says where it is and what to read. <project>
+# is where it was when Pi worked on it (it may be gone from there); --at where its code is now, if
+# that isn't a folder of the same name in this project.
+memory_import() {
+  local src="" name="" force=0 at=""
+  while (( $# )); do
+    case $1 in
+      --as) (( $# > 1 )) || die "--as needs a name"; name=$2; shift ;;
+      --at) (( $# > 1 )) || die "--at needs the folder where its code is now"; at=$2; shift ;;
+      --force) force=1 ;;
+      -*) die "unknown option $1 (pibox memory import <project> [--at folder] [--as name] [--force])" ;;
+      *) [[ -z "$src" ]] || die "one project at a time"; src=$1 ;;
+    esac
+    shift
+  done
+  local h sn dn rel line id f t to
+  h=$(here); dn=$(project_notes "$h")
+  # It may be gone from there (moved into this project): its notes are what counts
+  if [[ -d "$src" ]]; then src=${src:A}; else src=${src:a}; fi
+  [[ "$src/" == "$PROJECTS"/* || "$src/" == "$VAULT"/* ]] || die "$src is outside $PROJECTS and $VAULT"
+  sn=$(project_notes "$src")
+  [[ "$sn" != "$dn" ]] || die "$src has the same notes as this project ($dn): nothing to import"
+  [[ -d "$sn" ]] || die "$src has no notes ($sn): nothing to import (the path where the project was when Pi worked on it)"
+  move_layout "$sn"; move_layout "$dn"
+  [[ -e "$sn/.context/memory.md" || -d "$sn/.context/memory" || -d "$sn/tasks" || -e "$sn/current-task.md" ]] ||
+    die "$sn has no memory and no tasks: nothing to import"
+  # --at: where its code is now (relative to this folder, or absolute)
+  if [[ -n "$at" ]]; then
+    [[ -d "$at" ]] || die "--at $at isn't a folder (relative to $PWD, or absolute)"
+    at=${at:A}
+  fi
+  # The name: --as, else the name of the folder its code is in (now: --at); a-z, 0-9 and "-", like every topic
+  name=${name:-${${at:-$src}:t}}; name=${${(L)name}//[^a-z0-9]/-}
+  while [[ "$name" == *--* ]]; do name=${name//--/-}; done
+  name=${name#-}; name=${name%-}
+  [[ -n "$name" && "$name" != initial ]] || die "no usable name from '${src:t}': give one with --as"
+  if [[ -e "$dn/.context/memory/$name.md" || -e "$dn/tasks/$name" ]] && (( ! force )); then
+    die "$name was imported before ($dn/.context/memory/$name.md, $dn/tasks/$name): --force imports it again over that, --as another name next to it"
+  fi
+  if [[ -d "$dn/.context/state/merge.lock" && -n "$(find "$dn/.context/state/merge.lock" -maxdepth 0 -mmin -15 2>/dev/null)" ]]; then
+    die "a memory update of this project is running (Pi's /memory stop, or wait a moment)"
+  fi
+  # Where its code is, seen from here: the paths in its notes start there. A folder of this project
+  # with its name wins over where it was (a clone of it, or the same moved in)
+  local code=${at:-$src}
+  if [[ "$code" == "$h" ]]; then rel="."
+  elif [[ "$code/" == "$h"/* ]]; then rel="./${code#$h/}"
+  elif [[ -z "$at" && -d "$h/${src:t}" ]]; then rel="./${src:t}"
+  else rel=$code; fi
+  mkdir -p "$dn/.context/memory" "$dn/tasks/$name"
+  local topics="$dn/.context/memory" n=0
+  # its memory, as one topic; links to its topics follow them
+  {
+    print -r -- "# $name ($rel): what earlier sessions in its own project found out"
+    print -r -- "Imported $(date +%Y-%m-%d) from $sn. Paths below are relative to $rel."
+    print -r -- "Its rules: .context/memory/$name-rules.md (when there); its earlier tasks and reports: tasks/$name/."
+    print
+    if [[ -f "$sn/.context/memory.md" ]]; then
+      perl -0pe 's/<!--.*?-->//gs' "$sn/.context/memory.md" |
+        sed -E "s#(\.context/)?memory/([a-z0-9-]+)\.md#.context/memory/$name-\2.md#g"
+    else
+      print -r -- "(it had no memory of its own yet)"
+    fi
+  } >"$topics/$name.md"
+  n=1
+  for f in "$sn"/.context/memory/*.md(N); do
+    { print -r -- "> $name ($rel): paths in this file are relative to $rel"; print
+      sed -E "s#(\.context/)?memory/([a-z0-9-]+)\.md#.context/memory/$name-\2.md#g" "$f"; } >"$topics/$name-${f:t}"
+    (( ++n ))
+  done
+  # its rules, if anything is written in them (the template's hints don't count)
+  if [[ -f "$sn/.context/AGENTS.md" ]] && perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md" |
+       grep -qvE '^[[:space:]]*(#.*)?$|^[[:space:]]*[-*][[:space:]]*([A-Za-z ]+:)?[[:space:]]*$'; then
+    { print -r -- "# $name ($rel): its project rules, as they were in its own project"; print
+      perl -0pe 's/<!--.*?-->//gs' "$sn/.context/AGENTS.md"; } >"$topics/$name-rules.md"
+    (( ++n ))
+  fi
+  # what was done: each task with its text, reports and the progress it ended with
+  local -A progress=()                      # task id -> its archived progress
+  if [[ -f "$sn/.context/state/tasks.tsv" ]]; then
+    for line in ${(f)"$(<"$sn/.context/state/tasks.tsv")"}; do
+      [[ "$line" == *$'\t'* ]] && progress[${line%%$'\t'*}]="$sn/.context/archive/${line#*$'\t'}_progress.md"
+    done
+  fi
+  local tasks=0
+  for t in "$sn"/tasks/*(N/); do
+    id=${t:t}; to="$dn/tasks/$name/$id"; mkdir -p "$to"
+    cp -R "$t"/. "$to"/
+    [[ -n "${progress[$id]:-}" && -f "${progress[$id]}" ]] && cp "${progress[$id]}" "$to/progress.md"
+    (( ++tasks ))
+  done
+  # the task it was on: its text and progress so far
+  id=initial; [[ -s "$sn/.context/state/task-id" ]] && id=$(<"$sn/.context/state/task-id")
+  if [[ -f "$sn/current-task.md" || -f "$sn/.context/progress.md" ]]; then
+    to="$dn/tasks/$name/$id"; mkdir -p "$to"
+    [[ ! -f "$sn/current-task.md" ]] || cp "$sn/current-task.md" "$to/task.md"
+    [[ ! -f "$sn/.context/progress.md" ]] || cp "$sn/.context/progress.md" "$to/progress.md"
+    [[ -d "$sn/tasks/$id" ]] || (( ++tasks ))
+  fi
+  # the map in this project's rules
+  local rules="$dn/.context/AGENTS.md"
+  [[ -f "$rules" ]] || { [[ -f "$SB/agent/templates/AGENTS.md" ]] && cp "$SB/agent/templates/AGENTS.md" "$rules" || : >"$rules"; }
+  line="- $name ($rel): what we know of it in .context/memory/$name.md (its rules: $name-rules.md, details: $name-*.md), its earlier tasks in tasks/$name/: read them before working on it"
+  if grep -q -- "^- $name (" "$rules"; then   # imported before: its line, up to date, where it was
+    local tmp="$rules.$$.tmp"
+    L="$line" N="- $name (" perl -pe '$_ = "$ENV{L}\n" if index($_, $ENV{N}) == 0' "$rules" >"$tmp" && mv "$tmp" "$rules"
+  else
+    grep -qx '## Services' "$rules" || print -r -- $'\n## Services' >>"$rules"
+    print -r -- "$line" >>"$rules"
+  fi
+  print -r -- "imported $name from $sn into $dn:"
+  print -r -- "  memory: $n topic file(s) .context/memory/$name*.md"
+  print -r -- "  tasks:  $tasks in tasks/$name/"
+  print -r -- "  rules:  a line under \"## Services\" in $rules (pibox task edit rules)"
+  print -r -- "  the next Pi session here sees them; $sn stays as it is"
 }
 
 # Jira's and Confluence's address and token, asked once on a terminal (a skipped one is remembered in
@@ -1259,12 +1462,60 @@ here() {                                    # the current folder, if the agent m
   print -r -- "$h"
 }
 
-project_notes() {                           # the notes folder of the project in $1: folders.notes/<its path under ~>
-  local h=$1 top
+# The notes folder of the project in $1: folders.notes/<its path under folders.projects> (~/Projects/api
+# → <notes>/api); Pi started in the projects folder itself: <notes>/<its name>; in the vault:
+# <notes>/.vault/<path under it>. Until flatten_notes moved them (pibox init, with the VM stopped),
+# notes found where they were before, under the path from ~ (<notes>/Projects/api), are used there.
+project_notes() {
+  local h=$1 top new old
   # The repository's root, so that Pi started in a module of it uses the same notes
   top=$(git -C "$h" rev-parse --show-toplevel 2>/dev/null) && top=${top:A} &&
     [[ "$top/" == "$PROJECTS"/* || "$top/" == "$VAULT"/* ]] && h=$top
-  if [[ "$h/" == "$HOME"/* ]]; then print -r -- "$NOTES/${h#$HOME/}"; else print -r -- "$NOTES/${h#/}"; fi
+  if [[ "$h" == "$PROJECTS" ]]; then new="$NOTES/${PROJECTS:t}"
+  elif [[ "$h/" == "$PROJECTS"/* ]]; then new="$NOTES/${h#$PROJECTS/}"
+  elif [[ "$h" == "$VAULT" ]]; then new="$NOTES/.vault"
+  else new="$NOTES/.vault/${h#$VAULT/}"; fi
+  if [[ "$h/" == "$HOME"/* ]]; then old="$NOTES/${h#$HOME/}"; else old="$NOTES/${h#/}"; fi
+  [[ -e "$new" || ! -d "$old" ]] || new=$old
+  print -r -- "$new"
+}
+
+# Before, a project's notes were at <notes>/<its path under ~>: <notes>/Projects/api. flatten_notes
+# <notes> <projects> <vault> <VM profile> moves them to where project_notes looks now: each project of
+# <notes>/Projects/ one level up, the vault's notes into <notes>/.vault/. What is the projects folder's
+# own (Pi started in ~/Projects) stays. Not while the VM runs; nothing is overwritten.
+HARNESS_NAMES=(.context current-task.md inbox tasks AGENTS.md memory.md memory task-progress.md current-prompt.txt
+               notes history .memory context designs implemented reviews tests investigations)
+flatten_notes() {
+  local notes=$1 projects=${2:A} vault=${3:A} profile=$4 old root oldv e to moved=0
+  [[ -d "$notes" ]] || return 0
+  old="$notes/${${projects#$HOME/}#/}" root="$notes/${projects:t}"
+  oldv=""; [[ -n "$vault" ]] && oldv="$notes/${${vault#$HOME/}#/}"
+  local -a moves=()                          # from, to
+  if [[ -d "$old" ]]; then
+    for e in "$old"/*(ND); do
+      if (( ${HARNESS_NAMES[(Ie)${e:t}]} )); then to="$root/${e:t}"   # the projects folder's own notes
+      else to="$notes/${e:t}"; fi
+      [[ "$e" != "$to" ]] && moves+=("$e" "$to")
+    done
+  fi
+  [[ -n "$oldv" && -d "$oldv" && "$oldv" != "$notes/.vault" ]] && moves+=("$oldv" "$notes/.vault")
+  (( $#moves )) || return 0
+  if vm_on "$profile"; then
+    print -r -- "the notes folders get shorter paths ($notes/<project>): they move at the next pibox init with the VM stopped (pibox down --vm); until then they work where they are"
+    return 0
+  fi
+  for e to in $moves; do
+    if [[ -e "$to" ]]; then warn "$e stays where it is: $to exists already"; continue; fi
+    mkdir -p "${to:h}"; mv "$e" "$to"; moved=1
+  done
+  for e in "$old" "$oldv"; do                # the folders left empty, up to the root
+    while [[ "$e" == "$notes"/?* ]]; do        # a moved one is gone: go on with its parent
+      if [[ -d "$e" ]]; then [[ -z "$(ls -A "$e")" ]] || break; rmdir "$e"; fi
+      e=${e:h}
+    done
+  done
+  (( ! moved )) || print -r -- "notes folders moved: a project's notes are now in $notes/<project>, the vault's in $notes/.vault/"
 }
 
 sysbox_installed() {                        # is sysbox installed and running in the VM?
@@ -1772,8 +2023,8 @@ up)                                         # VM, images, bridge, proxy, the age
 
 run)                                        # Pi in a fresh container, in the current folder
   fresh; running
-  local h n; h=$(here); n=$(project_notes "$h"); mkdir -p "$n/.memory"
-  [[ -f "$n/memory.md" || ! -f "$SB/agent/templates/memory.md" ]] || cp "$SB/agent/templates/memory.md" "$n/memory.md"
+  local h n; h=$(here); n=$(project_notes "$h"); move_layout "$n"; mkdir -p "$n/.context/state"
+  [[ -f "$n/.context/memory.md" || ! -f "$SB/agent/templates/memory.md" ]] || cp "$SB/agent/templates/memory.md" "$n/.context/memory.md"
   compose_args; local -a c=($reply); dk
   [[ "${1:-}" == --allow-search ]] || exec $reply $c run --rm -w "$h" -e PI_PROJECT_NOTES="$n" pi "$@"
   shift
@@ -1798,38 +2049,48 @@ run)                                        # Pi in a fresh container, in the cu
   exit $rc
   ;;
 
+memory)                                     # pibox memory import <project> [--as name] [--force]
+  [[ "${1:-}" == import && -n "${2:-}" ]] || die "usage: pibox memory import <path of a project> [--at folder] [--as name] [--force]"
+  memory_import "${@:2}"
+  ;;
+
 task)                                       # the project's task and notes, outside its repository
-  local h n t ts; h=$(here); n=$(project_notes "$h"); t="$SB/agent/templates"
+  local h n t ts c; h=$(here); n=$(project_notes "$h"); t="$SB/agent/templates"; c="$n/.context"
   [[ -d "$t" ]] || die "templates missing in $SB: run <path-to-pi-text>/bin/pibox init"
+  move_layout "$n"
   case "${1:-show}" in
     show|path)
       print -r -- "notes of this project: $n"
       if [[ -f "$n/current-task.md" ]]; then print -r -- "current task: $n/current-task.md (${$(wc -l <"$n/current-task.md")// /} lines)"
       else print -r -- "no current task yet: pibox task new"; fi
-      if [[ -f "$n/task-progress.md" ]]; then print -r -- "progress: $n/task-progress.md"; fi
-      if [[ -f "$n/current-prompt.txt" ]]; then print -r -- "current prompt: $n/current-prompt.txt"; fi
-      if [[ -f "$n/memory.md" ]]; then print -r -- "project memory: $n/memory.md (${$(wc -c <"$n/memory.md")// /} bytes)"; fi
+      if [[ -f "$c/AGENTS.md" ]]; then print -r -- "project rules: $c/AGENTS.md"; fi
+      if [[ -f "$c/progress.md" ]]; then print -r -- "progress: $c/progress.md"; fi
+      if [[ -f "$c/prompt.txt" ]]; then print -r -- "current prompt: $c/prompt.txt"; fi
+      if [[ -f "$c/memory.md" ]]; then print -r -- "project memory: $c/memory.md (${$(wc -c <"$c/memory.md")// /} bytes)"; fi
       ;;
     new|next)                               # archive the task and its progress, start a new one; the memory stays
-      mkdir -p "$n"/{designs,implemented,reviews,tests,investigations,context,history,.memory}
-      [[ -f "$n/AGENTS.md" ]] || cp "$t/AGENTS.md" "$n/AGENTS.md"
+      mkdir -p "$n/inbox" "$c"/{archive,scratch,state}
+      [[ -f "$c/AGENTS.md" ]] || cp "$t/AGENTS.md" "$c/AGENTS.md"
+      local old=initial dest k
+      if [[ -s "$c/state/task-id" ]]; then old=$(<"$c/state/task-id"); fi
       ts=$(date +%Y-%m-%d_%H-%M-%S)
+      while [[ -e "$n/tasks/$ts" || -e "$c/archive/${ts}_progress.md" ]]; do sleep 1; ts=$(date +%Y-%m-%d_%H-%M-%S); done
+      mkdir -p "$n/tasks/$old" "$n/tasks/$ts"
       if [[ -f "$n/current-task.md" ]]; then
-        mv "$n/current-task.md" "$n/history/${ts}_task.md"
-        print -r -- "archived: $n/history/${ts}_task.md"
+        dest="$n/tasks/$old/task.md"; for (( k = 2; k < 100; k++ )); do [[ -e "$dest" ]] || break; dest="$n/tasks/$old/task-$k.md"; done
+        mv "$n/current-task.md" "$dest"
+        print -r -- "archived: $dest"
       fi
-      if [[ -f "$n/task-progress.md" ]]; then mv "$n/task-progress.md" "$n/history/${ts}_progress.md"; fi
-      # Sessions of the old task not merged yet find its archive here (extensions/lib/memory.ts)
-      local old=initial
-      if [[ -s "$n/.memory/task-id" ]]; then old=$(<"$n/.memory/task-id"); fi
-      print -r -- "$old"$'\t'"$ts" >>"$n/.memory/tasks.tsv"
-      print -r -- "$ts" >"$n/.memory/task-id"
+      if [[ -f "$c/progress.md" ]]; then mv "$c/progress.md" "$c/archive/${ts}_progress.md"; fi
+      # Sessions of the old task not merged yet find its text and progress here (extensions/lib/memory.ts)
+      print -r -- "$old"$'\t'"$ts" >>"$c/state/tasks.tsv"
+      print -r -- "$ts" >"$c/state/task-id"
       cp "$t/current-task.md" "$n/current-task.md"
-      print -r -- "new task: $n/current-task.md (pibox task edit); project rules: $n/AGENTS.md"
+      print -r -- "new task: $n/current-task.md (pibox task edit); project rules: $c/AGENTS.md (pibox task edit rules)"
       ;;
     edit)                                   # open the current task (edit rules, edit memory: those files)
       local f="$n/current-task.md"
-      case "${2:-}" in rules) f="$n/AGENTS.md" ;; memory) f="$n/memory.md" ;; esac
+      case "${2:-}" in rules) f="$c/AGENTS.md" ;; memory) f="$c/memory.md" ;; esac
       [[ -f "$f" ]] || die "$f doesn't exist: pibox task new"
       exec ${=VISUAL:-${EDITOR:-vi}} "$f"
       ;;
@@ -1850,7 +2111,7 @@ diag)                                       # live view of the bridge's requests
 
 shell)                                      # bash in the agent's container, without Pi
   fresh; running
-  local h n; h=$(here); n=$(project_notes "$h"); mkdir -p "$n"
+  local h n; h=$(here); n=$(project_notes "$h"); mkdir -p "$n"; move_layout "$n"
   compose_args; local -a c=($reply); dk; exec $reply $c run --rm -w "$h" -e PI_PROJECT_NOTES="$n" --entrypoint bash pi "$@"
   ;;
 
@@ -2009,7 +2270,7 @@ review)                                     # changes that would make YOUR tools
     elif [[ -n "$(find "$m" -mtime -1 2>/dev/null || true)" ]]; then
       print -r -- "memory updated in the last 24 h: $m${v:+ (before: $v)}"
     fi
-  done < <(find "$NOTES" -path '*/.memory/state.json' 2>/dev/null)
+  done < <(find "$NOTES" -path '*/.context/state/state.json' 2>/dev/null)
   (( found )) || print "pibox review: nothing suspicious (hooks, git config, .obsidian, project memory)"
   exit $found
   ;;

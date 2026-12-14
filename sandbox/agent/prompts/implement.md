@@ -8,13 +8,13 @@ defaults below, the task wins. This command only sets the kind of work and the r
 If the task names Jira tickets (ABC-123) or says to take something from Jira, and the `jira_issue`
 tool is there, read them first, with `linked: true` when the task points at related tickets: they
 are part of the task. Confluence pages the task links: read them with `confluence_page`, if it is there.
-If there is a design for it in `designs/` of the notes folder, follow the latest one.
+If there is a design for it in the current task's folder, follow the latest one.
 
 1. Read the code the task touches, starting from the most relevant files.
 2. Make the change: minimal, in the project's existing style.
 3. Add or update tests for the changed behaviour.
 4. Run the relevant tests (targeted first, e.g. `-Dtest=…`), and fix what fails.
-5. Write `implemented/<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_implement.md` in the notes folder: what
+5. Write `<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_implement.md` in the current task's folder (`tasks/<id>/` of the notes folder, named in `<project_notes>`): what
    changed and why, the behaviour now, tests added or changed, commands run and their results,
    remaining risks.
 

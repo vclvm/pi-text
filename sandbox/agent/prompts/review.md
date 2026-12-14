@@ -19,7 +19,7 @@ fit with the architecture and its layers, error handling and validation, API and
 compatibility, concurrency, test quality (does a test really check the behaviour, is it isolated),
 regression risk. Skip cosmetic remarks unless they matter for correctness or maintainability.
 
-Write `reviews/<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_review.md` in the notes folder:
+Write `<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_review.md` in the current task's folder (`tasks/<id>/` of the notes folder, named in `<project_notes>`):
 1. Context, before any finding:
    - What was compared: the refs or paths, the merge base, the commits, uncommitted changes in or out
    - What the task asks: the goal and acceptance criteria, from the task and the Jira tickets it names

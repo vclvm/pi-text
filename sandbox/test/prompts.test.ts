@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PromptLog, promptPath, stamp } from "../extensions/lib/prompts.ts";
 
 const folder = () => mkdtempSync(join(tmpdir(), "prompts-"));
-const history = (notes: string) => (existsSync(join(notes, "history")) ? readdirSync(join(notes, "history")).sort() : []);
-const read = (notes: string, name: string) => readFileSync(join(notes, "history", name), "utf8");
+const history = (notes: string) => (existsSync(join(notes, ".context", "archive")) ? readdirSync(join(notes, ".context", "archive")).sort() : []);
+const read = (notes: string, name: string) => readFileSync(join(notes, ".context", "archive", name), "utf8");
 
 test("a prompt is current while it runs, then history", () => {
   const notes = folder(), log = new PromptLog(notes);
@@ -47,6 +47,7 @@ test("prompts within one second don't overwrite each other", () => {
 
 test("what a killed process left is filed as unfinished, under its own time", () => {
   const notes = folder(), at = new Date(2026, 0, 2, 3, 4, 5);
+  mkdirSync(join(notes, ".context"), { recursive: true });
   writeFileSync(promptPath(notes), "killed\n");
   utimesSync(promptPath(notes), at, at);
   new PromptLog(notes).submit("next", 0, false);

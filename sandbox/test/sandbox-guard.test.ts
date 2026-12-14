@@ -139,7 +139,8 @@ test("parser: pipes, substitutions, redirections, heredocs", () => {
 test("the notes that go into the system prompt: reading is free, writing asks", () => {
   const notes = "/work/notes", cwd = `${ROOT}/api`;
   const notesRisk = (command: string) => riskReasons(command, [ROOT, notes], cwd, notes);
-  for (const f of ["memory.md", "memory/payments.md", "task-progress.md", "AGENTS.md", "current-task.md", ".memory/state.json"]) {
+  for (const f of [".context/memory.md", ".context/memory/payments.md", ".context/progress.md", ".context/AGENTS.md",
+    "current-task.md", ".context/state/state.json", ".context/archive/x_task.md", ".context"]) {
     const path = `${notes}/Projects/api/${f}`;
     assert.ok(promptNote(path, notes), f);
     assert.deepEqual(notesRisk(`cat ${path}`), [], f);
@@ -147,7 +148,7 @@ test("the notes that go into the system prompt: reading is free, writing asks", 
     assert.match(notesRisk(`sed -i s/a/b/ ${path}`).join(), /system prompt/, f);
     assert.match(notesRisk(`tee ${path}`).join(), /system prompt/, f);
   }
-  for (const f of ["notes/plan.md", "reviews/r.md", "history/2026_task.md"]) {
+  for (const f of [".context/scratch/plan.md", ".context/scratch", "reviews/r.md", "inbox/app.log", "memory.md", "AGENTS.md"]) {
     assert.equal(promptNote(`${notes}/Projects/api/${f}`, notes), false, f);
     assert.deepEqual(notesRisk(`echo x > ${notes}/Projects/api/${f}`), [], f);
   }
@@ -162,27 +163,27 @@ test("the project's notes folder is open, however the path is written", () => {
   try {
     for (const command of [
       `cat > "${project}/reviews/$(date +%Y-%m-%d_%H-%M-%S)_login_review.md" <<'EOF'\nx\nEOF`,
-      "cat > \"$PI_PROJECT_NOTES/notes/plan.md\" <<'EOF'\nx\nEOF",
-      "mkdir -p \"${PI_PROJECT_NOTES}/notes\"",
-      "cd \"$PI_PROJECT_NOTES\" && echo x > notes/a.md",
-      `F=${project}/notes/a.md; echo x > "$F"`,
-      `ts=$(date +%F); echo x > ${project}/notes/$ts.md`,
-      `rm -rf ${project}/notes/old`,
-      "rm -rf \"$PI_PROJECT_NOTES/history\"",
-      `find ${project}/context -name '*.log' -delete`,
+      "cat > \"$PI_PROJECT_NOTES/.context/scratch/plan.md\" <<'EOF'\nx\nEOF",
+      "mkdir -p \"${PI_PROJECT_NOTES}/.context/scratch\"",
+      "cd \"$PI_PROJECT_NOTES\" && echo x > .context/scratch/a.md",
+      `F=${project}/.context/scratch/a.md; echo x > "$F"`,
+      `ts=$(date +%F); echo x > ${project}/.context/scratch/$ts.md`,
+      `rm -rf ${project}/.context/scratch/old`,
+      `find ${project}/inbox -name '*.log' -delete`,
     ]) assert.deepEqual(notesRisk(command), [], command);
     // the variable doesn't hide the files that go into the prompt
-    assert.match(notesRisk("echo x >> \"$PI_PROJECT_NOTES/memory.md\"").join(), /system prompt/);
-    assert.match(notesRisk("cd \"$PI_PROJECT_NOTES\" && echo x >> AGENTS.md").join(), /system prompt/);
-    assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES/memory\"").join(), /system prompt/);
-    assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES/.memory\"").join(), /system prompt/);
+    assert.match(notesRisk("echo x >> \"$PI_PROJECT_NOTES/.context/memory.md\"").join(), /system prompt/);
+    assert.match(notesRisk("cd \"$PI_PROJECT_NOTES/.context\" && echo x >> AGENTS.md").join(), /system prompt/);
+    assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES/.context/memory\"").join(), /system prompt/);
+    assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES/.context\"").join(), /system prompt/);
+    assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES/.context/archive\"").join(), /system prompt/);
     assert.match(notesRisk("rm -rf \"$PI_PROJECT_NOTES\"").join(), /deletes recursively/);
     // what can't be told doesn't ask, and a write elsewhere doesn't either: the container sees only
     // the mounted folders; a variable is followed into the prompt notes
     assert.deepEqual(notesRisk("echo x > \"$OTHER/a.md\""), []);
     assert.deepEqual(notesRisk(`echo x > ${project}/$(cat name).md`), []);
     assert.deepEqual(notesRisk("F=/etc/x; echo y > \"$F\""), []);
-    assert.match(notesRisk(`F=${project}/memory.md; echo y >> "$F"`).join(), /system prompt/);
+    assert.match(notesRisk(`F=${project}/.context/memory.md; echo y >> "$F"`).join(), /system prompt/);
   } finally {
     delete process.env.PI_PROJECT_NOTES;
   }

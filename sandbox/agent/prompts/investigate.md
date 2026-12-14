@@ -26,7 +26,7 @@ line or a commit. Mark clearly what you verified (read or ran) and what is an as
 
 If three steps in a row brought no new facts, stop: say what is missing and what would find it.
 
-Write `investigations/<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_investigation.md` in the notes folder:
+Write `<YYYY-MM-DD_HH-MM-SS>_<2-3-words>_investigation.md` in the current task's folder (`tasks/<id>/` of the notes folder, named in `<project_notes>`):
 1. Answer in at most three lines
 2. Evidence: the chain with `file:line`, commands and outputs
 3. Root cause (for a bug) / how it works and why (for a question)

@@ -11,3 +11,11 @@
 
 ## Don't
 <!-- e.g. don't change the public API of module api-contracts; don't add dependencies -->
+
+## Check
+<!-- Commands that decide whether the agent's work passes: before a run that changed files ends,
+     they run in the project's root, one per line, until one fails; a failure goes back to the
+     agent (at most twice). $MODULES: the folders of the build files nearest to the changed files
+     (comma-separated, "." for the root), $CHANGED_FILES: the changed files. e.g.
+     mvn -B -q -o -pl "$MODULES" -am test
+     Without commands here there is no check. -->

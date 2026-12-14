@@ -38,7 +38,9 @@ const NOTES_DIR = process.env.PI_NOTES_DIR && existsSync(process.env.PI_NOTES_DI
   ? realpathSync(process.env.PI_NOTES_DIR) : "";
 const GIT_DIR = /(^|\/)\.git(\/|$)/;
 const PROTECTED = /(^|\/)(\.git|\.obsidian)(\/|$)/;
-const PROMPT_NOTES = /(^|\/)(AGENTS\.md|current-task\.md|task-progress\.md|memory\.md|memory(\/[^/]+)?|\.memory(\/.*)?)$/;
+// The task, and the harness's .context/ (rules, memory, progress, state: lib/layout.ts), except the
+// agent's own working notes in .context/scratch/
+const PROMPT_NOTES = /(^|\/)(current-task\.md|\.context(\/(?!scratch(\/|$)).*)?)$/;
 
 // ------------------------------------------------------------------ git: reading is free, changing is refused
 
@@ -528,7 +530,7 @@ export default function (pi: ExtensionAPI) {
         return { block: true, reason: `"${path}" is protected: .git and .obsidian are changed by the user only` };
       }
       if (promptNote(target)) {
-        return { block: true, reason: `"${path}" goes into the system prompt: only the user and the automatic memory update change it. Keep your own notes in notes/<task>.md` };
+        return { block: true, reason: `"${path}" goes into the system prompt: only the user and the automatic memory update change it. Keep your own notes in .context/scratch/<task>.md` };
       }
       if (NOTES_DIR && event.toolName === "write" && /\.md$/i.test(target) && !inside(target, NOTES_DIR)
           && !existsSync(target)) {

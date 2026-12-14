@@ -1,0 +1,2 @@
+mitmproxy==12.3.1   # the version of images.mitmproxy (config.yaml)
+pytest>=8

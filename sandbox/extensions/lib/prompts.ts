@@ -1,19 +1,20 @@
 /**
  * What the user sent to Pi, kept like tasks are, in the project's notes folder (project-context.ts
  * wires this in; this folder has no index.ts, so Pi doesn't load it as an extension):
- *  - current-prompt.txt   the prompt being worked on, written as soon as it is submitted, together
- *                         with what the user sent while it ran
- *  - history/<ts>_prompt.txt             it moves here when the run is over, <ts> = when submitted
- *  - history/<ts>_prompt_unfinished.txt  the same for a run stopped, failed or killed
+ *  - .context/prompt.txt   the prompt being worked on, written as soon as it is submitted, together
+ *                          with what the user sent while it ran
+ *  - .context/archive/<ts>_prompt.txt             it moves here when the run is over, <ts> = when submitted
+ *  - .context/archive/<ts>_prompt_unfinished.txt  the same for a run stopped, failed or killed
  * A file found at the next prompt belongs to a process that died, so it is filed as unfinished.
  * Another Pi running in the same project looks the same: its prompt is then filed twice, never lost.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { archiveDir, promptPath } from "./layout.ts";
 
-export const promptPath = (notes: string) => join(notes, "current-prompt.txt");
+export { promptPath };
 
-export const stamp = (at: Date) => {
+export const stamp = (at: Date = new Date()) => {
   const n = (x: number) => String(x).padStart(2, "0");
   return `${at.getFullYear()}-${n(at.getMonth() + 1)}-${n(at.getDate())}_${n(at.getHours())}-${n(at.getMinutes())}-${n(at.getSeconds())}`;
 };
@@ -25,11 +26,11 @@ function write(path: string, data: string) {
   renameSync(tmp, path);
 }
 
-/** A free name in history/: two prompts can fall into one second. */
+/** A free name in the archive: two prompts can fall into one second. */
 function archive(notes: string, at: Date, finished: boolean): string {
   const name = `${stamp(at)}_prompt${finished ? "" : "_unfinished"}`;
-  let path = join(notes, "history", `${name}.txt`);
-  for (let n = 2; existsSync(path); n++) path = join(notes, "history", `${name}-${n}.txt`);
+  let path = join(archiveDir(notes), `${name}.txt`);
+  for (let n = 2; existsSync(path); n++) path = join(archiveDir(notes), `${name}-${n}.txt`);
   return path;
 }
 

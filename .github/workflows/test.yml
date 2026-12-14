@@ -1,0 +1,39 @@
+# Every test of the repository, on each push and pull request: the bridge (pytest), the web policy
+# of the sandbox (pytest + mitmproxy), the Pi extensions (node --test) and pibox (zsh), with the
+# versions the images use (python:3.12, node:24, mitmproxy 12.3.1, yq 4).
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: zsh and yq
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq && yq --version
+      - name: Python dependencies
+        run: pip install -q -r bridge/requirements-dev.txt -r sandbox/requirements-dev.txt
+      - name: bridge
+        working-directory: bridge
+        run: python -m pytest -q
+      - name: web policy (egress_policy.py)
+        run: python -m pytest -q sandbox/test/test_egress_policy.py
+      - name: Pi extensions
+        run: node --experimental-strip-types --test sandbox/test/*.test.ts
+      - name: pibox
+        run: |
+          zsh -n bin/pibox
+          zsh sandbox/test/pibox.test.zsh

@@ -28,7 +28,9 @@ A plain request with "X-Pibox-Https: 1" (the agent's web tools, for an https:// 
                         (a personal access token of Jira Server / Data Center).
   CONFLUENCE_URL, CONFLUENCE_TOKEN  the same for Confluence. When both live on one host (/jira and
                         /wiki), the longer matching context path decides whose token a request gets.
-                        Only GET/HEAD pass here, so neither can be changed with these tokens.
+                        Only GET/HEAD pass here, so neither can be changed with these tokens, and
+                        on their hosts only their REST API (<context path>/rest/api/…, Jira's
+                        /rest/agile/… too): old web actions (/secure/…Action.jspa) can't be reached.
 """
 import base64
 import ipaddress
@@ -79,6 +81,8 @@ def _service(name: str, url: str, token: str) -> dict | None:
             "port": u.port or (443 if u.scheme == "https" else 80), "auth": auth}
 
 
+REST_PATHS = {"jira": ("/rest/api/", "/rest/agile/"), "confluence": ("/rest/api/",)}
+
 SERVICES = [s for s in (_service("jira", os.environ.get("JIRA_URL", ""), os.environ.get("JIRA_TOKEN", "")),
                         _service("confluence", os.environ.get("CONFLUENCE_URL", ""), os.environ.get("CONFLUENCE_TOKEN", "")))
             if s]
@@ -94,6 +98,19 @@ def service_for(host: str, path: str, services: list = SERVICES) -> dict | None:
     if inside:
         return max(inside, key=lambda s: len(s["path"]))
     return mine[0] if len(mine) == 1 else None
+
+
+def service_refusal(host: str, path: str, services: list = SERVICES) -> str | None:
+    """Why a request to Jira's or Confluence's host can't pass: anything but their REST API."""
+    host = host.lower().rstrip(".")
+    if not any(s["host"] == host for s in services):
+        return None
+    svc = service_for(host, path, services)
+    path = path.split("?", 1)[0]
+    if svc and any(path.startswith(svc["path"] + p) for p in REST_PATHS[svc["name"]]):
+        return None
+    allowed = ", ".join(s["path"] + p for s in services if s["host"] == host for p in REST_PATHS[s["name"]])
+    return f"on {host} only the REST API is open ({allowed}…), not {path}"
 LOG_FILE = os.environ.get("EGRESS_LOG") or os.path.expanduser("~/.mitmproxy/egress.log")
 log = logging.getLogger("egress")
 
@@ -234,7 +251,7 @@ def requestheaders(flow: http.HTTPFlow) -> None:
     if "upgrade" in req.headers:
         return _block(flow, 400, "protocol upgrades (WebSocket) are not allowed")
     https = _wants_https(req)
-    reason = _violation(req.host, req.port)
+    reason = _violation(req.host, req.port) or service_refusal(req.host, req.path)
     if reason:
         return _block(flow, 403, reason)
     _route(flow, req.host)

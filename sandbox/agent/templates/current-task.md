@@ -30,5 +30,5 @@
 ## Context
 <!-- What you know that the code doesn't say: error messages and stack traces, log lines, the
      ticket text, what was already tried, decisions and their reasons. Up to a few pages fit here;
-     put long logs or dumps into files of this folder (e.g. context/app.log) and name them here,
+     put long logs or dumps into files of this folder (e.g. inbox/app.log) and name them here,
      the model reads them when needed. -->

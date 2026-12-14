@@ -80,7 +80,7 @@ test("a session becomes memory, progress and topics, once", async () => {
   assert.equal((await mergeSessions(notes, null, LIMIT, ask)).updated, 1);
   assert.match(readFileSync(memoryPath(notes), "utf8"), /Java 21/);
   assert.match(readFileSync(progressPath(notes), "utf8"), /Login done/);
-  assert.deepEqual(topicNames(notes), ["memory/auth.md"]);
+  assert.deepEqual(topicNames(notes), [".context/memory/auth.md"]);
   assert.equal(seen.length, 1);
   assert.match(seen[0], /fix the login/);
   assert.equal((await mergeSessions(notes, null, LIMIT, ask)).updated, 0, "nothing new: no request");
@@ -129,7 +129,7 @@ test("a request we cancelled by quitting is no failed try", async () => {
   }
   assert.equal(readState(notes).attempts.s1, undefined);
   assert.equal(readState(notes).merged.s1, undefined);
-  assert.equal(existsSync(join(notes, ".memory", "merge.lock")), false);
+  assert.equal(existsSync(join(notes, ".context", "state", "merge.lock")), false);
 });
 
 test("a session knows whether it has something for the memory", async () => {
@@ -183,20 +183,21 @@ test("a hand edit during the request wins", async () => {
 
 test("a task replaced before the merge: memory stays, progress goes to the archive of its task", async () => {
   const notes = folder();
-  mkdirSync(join(notes, ".memory")); mkdirSync(join(notes, "history"));
+  mkdirSync(join(notes, ".context", "state"), { recursive: true }); mkdirSync(join(notes, ".context", "archive"));
   writeFileSync(memoryPath(notes), "the project\n");
   session(notes, "s1", WORK);                                          // ran under the task "initial"
   // what `pibox task new` does
-  writeFileSync(join(notes, "history", "T1_task.md"), "old task\n");
-  writeFileSync(join(notes, ".memory", "tasks.tsv"), "initial\tT1\n");
-  writeFileSync(join(notes, ".memory", "task-id"), "T1\n");
+  mkdirSync(join(notes, "tasks", "initial"), { recursive: true });
+  writeFileSync(join(notes, "tasks", "initial", "task.md"), "old task\n");
+  writeFileSync(join(notes, ".context", "state", "tasks.tsv"), "initial\tT1\n");
+  writeFileSync(join(notes, ".context", "state", "task-id"), "T1\n");
   writeFileSync(join(notes, "current-task.md"), "new task\n");
   const seen: string[] = [];
   await mergeSessions(notes, null, LIMIT, answering("<memory>project and more</memory><progress>old task done</progress>", seen));
   assert.match(seen[0], /<current_task>\nold task/);
   assert.equal(readFileSync(memoryPath(notes), "utf8"), "project and more\n");
   assert.equal(existsSync(progressPath(notes)), false, "the new task starts without progress");
-  assert.equal(readFileSync(join(notes, "history", "T1_progress.md"), "utf8"), "old task done\n");
+  assert.equal(readFileSync(join(notes, ".context", "archive", "T1_progress.md"), "utf8"), "old task done\n");
   assert.deepEqual(taskFiles(notes, "unknown"), null);
 });
 
@@ -207,10 +208,10 @@ test("an earlier version is kept, and a change from outside leaves a mark", asyn
   session(notes, "s2", WORK);
   writeFileSync(memoryPath(notes), "first\nplanted line\n");
   await mergeSessions(notes, null, LIMIT, answering("<memory>second</memory>"));
-  assert.ok(existsSync(join(notes, ".memory", "foreign-edit")));
-  const versions = readdirSync(join(notes, ".memory", "versions"));
+  assert.ok(existsSync(join(notes, ".context", "state", "foreign-edit")));
+  const versions = readdirSync(join(notes, ".context", "state", "versions"));
   const last = versions.sort().at(-1)!;
-  assert.match(readFileSync(join(notes, ".memory", "versions", last, "memory.md"), "utf8"), /planted line/);
+  assert.match(readFileSync(join(notes, ".context", "state", "versions", last, "memory.md"), "utf8"), /planted line/);
 });
 
 test("staleness works without git: changed and deleted files are named", async () => {
@@ -256,11 +257,11 @@ test("the memory reaches the prompt as data, and can't close its own block", () 
 test("a second process finds the lock and goes on", async () => {
   const notes = folder(), seen: string[] = [];
   session(notes, "s1", WORK);
-  mkdirSync(join(notes, ".memory", "merge.lock"));
+  mkdirSync(join(notes, ".context", "state", "merge.lock"), { recursive: true });
   assert.equal((await mergeSessions(notes, null, LIMIT, answering("<memory>M</memory>", seen))).updated, 0);
   assert.equal(seen.length, 0);
   const old = new Date(Date.now() - 3600_000);
-  utimesSync(join(notes, ".memory", "merge.lock"), old, old);          // left by a killed container
+  utimesSync(join(notes, ".context", "state", "merge.lock"), old, old);          // left by a killed container
   assert.equal((await mergeSessions(notes, null, LIMIT, answering("<memory>M</memory>", seen))).updated, 1);
 });
 
@@ -302,24 +303,27 @@ test("skipSessions refuses while a pass holds the lock", async () => {
   assert.equal(skipSessions(notes), 0);
 });
 
-test("newTask archives the task and its progress like pibox task new, and the old sessions merge into the archive", () => {
+test("newTask files the task in its folder and its progress in the archive, like pibox task new", () => {
   const notes = folder();
   writeFileSync(join(notes, "current-task.md"), "# Task\nold task\n");
+  mkdirSync(join(notes, ".context"));
   writeFileSync(progressPath(notes), "half done\n");
   const old = taskId(notes);
   const now = new Date(2026, 11, 11, 10, 44, 43);
   const done = newTask(notes, "# Task\n<!-- goal -->\n", now)!;
-  assert.equal(done.archived, join(notes, "history", "2026-12-11_10-44-43_task.md"));
+  assert.equal(done.archived, join(notes, "tasks", "initial", "task.md"));
   assert.equal(readFileSync(done.archived!, "utf8"), "# Task\nold task\n");
+  assert.equal(done.progress, join(notes, ".context", "archive", "2026-12-11_10-44-43_progress.md"));
   assert.equal(readFileSync(done.progress!, "utf8"), "half done\n");
   assert.equal(readFileSync(join(notes, "current-task.md"), "utf8"), "# Task\n<!-- goal -->\n");
   assert.ok(!existsSync(progressPath(notes)));
   assert.equal(taskId(notes), "2026-12-11_10-44-43");
   assert.deepEqual(taskFiles(notes, old), { task: done.archived, progress: done.progress });
-  for (const d of ["designs", "history", "reviews"]) assert.ok(existsSync(join(notes, d)), d);
+  for (const d of ["inbox", "tasks/2026-12-11_10-44-43", ".context/archive", ".context/scratch"]) assert.ok(existsSync(join(notes, d)), d);
 
-  const again = newTask(notes, null, now)!;           // the same second: its own name; no template: no task
-  assert.equal(again.archived, join(notes, "history", "2026-12-11_10-44-43-1_task.md"));
+  const again = newTask(notes, null, now)!;           // the same second: its own id; no template: no task
+  assert.equal(again.archived, join(notes, "tasks", "2026-12-11_10-44-43", "task.md"));
+  assert.equal(taskId(notes), "2026-12-11_10-44-43-1");
   assert.equal(again.progress, null);
   assert.ok(!existsSync(join(notes, "current-task.md")));
   assert.deepEqual(taskFiles(notes, "2026-12-11_10-44-43")?.task, again.archived);
@@ -328,7 +332,7 @@ test("newTask archives the task and its progress like pibox task new, and the ol
 test("newTask waits for a memory update that holds the lock", () => {
   const notes = folder();
   writeFileSync(join(notes, "current-task.md"), "task\n");
-  mkdirSync(join(notes, ".memory", "merge.lock"), { recursive: true });
+  mkdirSync(join(notes, ".context", "state", "merge.lock"), { recursive: true });
   assert.equal(newTask(notes, null), null);
   assert.ok(existsSync(join(notes, "current-task.md")));
 });
