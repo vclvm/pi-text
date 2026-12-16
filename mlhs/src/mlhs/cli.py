@@ -168,15 +168,13 @@ async def _repl(agent: Agent, cfg: Config, resume: bool = False) -> int:
     banner = (f"[bold]mlhs[/bold] · {agent.model_id}\n[note]project {agent.ctx.areas.project}\n"
               f"notes   {agent.ctx.areas.notes}\n/help for commands[/note]")
     try:
-        from .ui.theme import CODE, background, theme
-        bg = background(cfg.ui_background)
-        console = Console(highlight=False, theme=theme(bg))
+        from .ui.theme import theme
+        console = Console(highlight=False, theme=theme())
         approver = Approver(asyncio.get_running_loop(), console)
         agent.ctx.extra["approve"] = approver
         if agent.focus is not None:
             agent.focus.ask = approver.ask
-        repl = Repl(agent, load_commands(cfg.home / "commands"), console=console, models=cfg.models,
-                    code_theme=CODE[bg])
+        repl = Repl(agent, load_commands(cfg.home / "commands"), console=console, models=cfg.models)
         listed = sessions.listing(agent.ctx.areas.notes, 1) if resume else []
         await repl.run(str(cfg.home / "history"), banner, listed[0].path if listed else None)
         if resume and not listed:

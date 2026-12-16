@@ -9,13 +9,14 @@ import re
 from rich.console import Console
 from rich.markdown import Markdown
 
+from .theme import CODE
+
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 class MarkdownStream:
-    def __init__(self, console: Console, code_theme: str = "ansi_light"):
+    def __init__(self, console: Console):
         self.c = console
-        self.code_theme = code_theme
         self.buffer = ""
 
     def feed(self, text: str) -> None:
@@ -32,7 +33,7 @@ class MarkdownStream:
 
     def _render(self, block: str) -> None:
         if block.strip():
-            self.c.print(Markdown(block.strip("\n"), code_theme=self.code_theme, hyperlinks=False))
+            self.c.print(Markdown(block.strip("\n"), code_theme=CODE, inline_code_theme=CODE, hyperlinks=False))
             self.c.print()
 
     @staticmethod

@@ -37,7 +37,7 @@ from ..model import ModelError
 from ..workspace import inbox, layout, tasks
 from ..workspace.prompts import PromptLog
 from .markdown import MarkdownStream
-from .theme import theme
+from .theme import theme, toolbar_style
 
 BUILTIN = {
     "help": "this list",
@@ -74,9 +74,9 @@ def copy_to_clipboard(text: str) -> str:
 class Renderer:
     """What the agent does, as it happens: the answer as Markdown, tool calls as one line each."""
 
-    def __init__(self, console: Console, code_theme: str = "ansi_light"):
+    def __init__(self, console: Console):
         self.c = console
-        self.md = MarkdownStream(console, code_theme)
+        self.md = MarkdownStream(console)
         self.thinking = False
 
     def end_text(self) -> None:
@@ -159,10 +159,9 @@ class Commands(Completer):
 class Repl:
     agent: Agent
     prompts: dict[str, Command]
-    console: Console = field(default_factory=lambda: Console(highlight=False, theme=theme("plain")))
+    console: Console = field(default_factory=lambda: Console(highlight=False, theme=theme()))
     last: str = ""
     models: list = field(default_factory=list)       # config.ModelInfo
-    code_theme: str = "ansi_light"
 
     def __post_init__(self):
         from .theme import ensure
@@ -173,7 +172,7 @@ class Repl:
         self.follow: list[str] = []
         self.notes = self.agent.ctx.areas.notes
         self.log = PromptLog(self.notes)
-        self.render = Renderer(self.console, self.code_theme)
+        self.render = Renderer(self.console)
         self.listed: list[sessions.Listed] = []
         if self.agent.session is None:
             self.agent.session = sessions.Session(self.notes, self.agent.model_id)
@@ -502,6 +501,7 @@ class Repl:
         session = self.session = PromptSession(history=FileHistory(history_file), key_bindings=keys,
                                                completer=Commands(self.prompts, [m.id for m in self.models]),
                                                complete_while_typing=False, bottom_toolbar=self.toolbar,
+                                               style=toolbar_style(), include_default_pygments_style=False,
                                                multiline=False, prompt_continuation="  ")
         self.console.print(banner)
         self.say(tasks.status(self.notes))

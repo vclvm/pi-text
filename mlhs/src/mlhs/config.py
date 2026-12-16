@@ -52,7 +52,6 @@ class Config:
     verify: bool = True
     critic: bool = True
     sandbox: str = "auto"
-    ui_background: str = "auto"
     sandbox_reads: list[str] = field(default_factory=list)
     sources: dict = field(default_factory=dict)      # token name → env|config|""
     path: Path | None = None
@@ -206,7 +205,6 @@ def from_data(data: dict, env: dict | None = None, path: Path | None = None) -> 
         checkpoint=_int(_map(data, "focus").get("checkpoint"), 8, "focus.checkpoint"),
         verify=_bool(_map(data, "focus").get("verify"), True, "focus.verify"),
         sandbox=_choice(data.get("sandbox"), ("auto", "on", "off"), "sandbox"),
-        ui_background=_choice(_map(data, "ui").get("background"), ("auto", "light", "dark", "plain"), "ui.background"),
         sandbox_reads=[os.path.expanduser(p) for p in _hosts(data.get("sandbox_reads"), "sandbox_reads")],
         critic=_bool(_map(data, "focus").get("critic"), True, "focus.critic"),
         sources={"model": key_from, "jira": jira_from, "confluence": conf_from},
@@ -271,11 +269,6 @@ sandbox: {sandbox}
 # and the system (only if `mlhs sandbox test` says something is refused)
 sandbox_reads: {sandbox_reads}
 
-ui:
-  # The terminal's background, for colours that read on it: auto (asks the terminal), light, dark,
-  # plain (no colours but bold)
-  background: {background}
-
 focus:
   # Tool calls a case (/investigate, /review) may make before it is told to write the report;
   # interactive, you may give it more
@@ -327,7 +320,6 @@ def render(values: dict) -> str:
         proxy=_flow(get("network", "proxy")), no_proxy=_flow(get("network", "no_proxy", [])) or "[]",
         ca_certs=_flow(get("network", "ca_certs")),
         sandbox=_flow(str(values.get("sandbox") or "auto")),
-        background=_flow(str((values.get("ui") or {}).get("background") or "auto")),
         sandbox_reads=_flow(values.get("sandbox_reads") or []) if values.get("sandbox_reads") else "[]",
         budget=get("focus", "budget", 80), checkpoint=get("focus", "checkpoint", 8),
         verify=str(get("focus", "verify", True)).lower(), critic=str(get("focus", "critic", True)).lower(),

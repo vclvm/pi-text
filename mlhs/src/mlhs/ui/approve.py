@@ -64,7 +64,7 @@ class Approver:
                 self._done()
 
     async def _choose(self, question: str, choices: Choices) -> str:
-        self.console.print(f"? {question}", highlight=False, markup=False, style="warn")
+        self.console.print(f"? {question}", highlight=False, markup=False, style="bold")
         for i, (_, label) in enumerate(choices, 1):
             self.console.print(f"  {i}. {label}", highlight=False, markup=False)
         while True:

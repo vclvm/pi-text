@@ -98,7 +98,6 @@ mlhs refuses it otherwise (`chmod 600`). `mlhs config path` prints where it is.
 | `web.trusted_hosts` | `[]` | fetched without asking (a name covers its subdomains) |
 | `web.deny` | `[]` | never fetched |
 | `sandbox` | `auto` | Seatbelt: `auto` once `mlhs sandbox test` passed, `on`, `off` |
-| `ui.background` | `auto` | the terminal's background, for colours that read on it: `auto` asks the terminal (OSC 11, then `COLORFGBG`; no answer: `plain`), `light`, `dark`, `plain` (no colours but bold); `MLHS_BACKGROUND` wins |
 | `sandbox_reads` | `[]` | more folders Seatbelt lets mlhs read (only if the test says something is refused) |
 | `focus.budget` | `80` | tool calls of a case before it is told to write the report |
 | `focus.checkpoint` | `8` | calls without new evidence before a checkpoint; twice that asks you |
@@ -119,7 +118,9 @@ conversation; `mlhs ask "…"` answers one question (`mlhs ask "/investigate …
 The input line: Enter sends, Esc then Enter starts a new line, Tab completes commands, Ctrl+C stops
 the agent, Ctrl+D quits. There is no full-screen UI: the terminal's own selection, copy and
 scrollback work. Answers are rendered as Markdown block by block. The line under the input shows the
-model, how full its context is, the task and the conversation's length.
+model, how full its context is, the task and the conversation's length. mlhs uses only your
+terminal's own colours: no grey, no dim, no backgrounds; what stands out is bold or underlined, so it
+reads on a light theme as on a dark one.
 
 **While the agent works** the input line stays (`»`): a line typed there reaches the agent after its
 current step, without stopping it; a line starting with `+` waits for the end of the run and goes
@@ -282,7 +283,6 @@ query and an approved URL leave the company: read them before approving.
 
 | What | Why, and what to do |
 |---|---|
-| text hard to read (light theme) | `ui.background: light` in the config (or `MLHS_BACKGROUND=light`) when the terminal doesn't say its background itself |
 | `mlhs: … holds tokens but others can read it` | `chmod 600 ~/.mlhs/config.yaml` |
 | `… is not under the projects folder` | start it in a project below `workspace.projects`, or `--notes <folder>` |
 | `model error … Upstream connection error` | the router isn't reachable: `network.proxy`, `HTTPS_PROXY`, VPN; `~/.mlhs/logs/trace.log` |
