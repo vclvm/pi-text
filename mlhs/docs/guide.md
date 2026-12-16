@@ -127,8 +127,26 @@ tasks' cases not saved yet; an unchanged case costs no request (the case keeps a
 went in). Skipped with Ctrl+C, it is offered at the next start (`/memory distill`). There is no full-screen UI: the terminal's own selection, copy and
 scrollback work. Answers are rendered as Markdown block by block. The line under the input shows the
 model, how full its context is, the task and the conversation's length. mlhs uses only your
-terminal's own colours: no grey, no dim, no backgrounds; what stands out is bold or underlined, so it
+terminal's own colours: no grey, no dim, no backgrounds, no underline; what stands out is bold, so it
 reads on a light theme as on a dark one.
+
+What is what on the screen:
+
+```
+› why does the retry give up?           your message
+── mlhs ────────────────────────────    the agent's turn begins
+│ Reading the retry config.             what it says while it works
+│ → read src/Retry.java                 a tool call
+│   ✓ src/Retry.java: lines 1-80 of 80  its result
+│ ◆ check of the report: …              the harness: checks, critic, checkpoints, your hints
+                                        
+The answer, as Markdown                 when it is done, without the bar
+── 12,345 tokens of context · …         the turn's cost
+```
+
+The two lines under the input are the status: the model, how full the context is, the task, the
+case (calls of its budget, calls since new evidence, evidence found) and, while the agent works,
+what it does right now (thinking, writing, running a tool); the second line, what the keys do now.
 
 **While the agent works** the input line stays (`»`): a line typed there reaches the agent after its
 current step, without stopping it; a line starting with `+` waits for the end of the run and goes

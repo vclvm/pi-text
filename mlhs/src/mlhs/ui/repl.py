@@ -38,7 +38,7 @@ from ..commands import Command, split, template
 from ..model import ModelError
 from ..workspace import inbox, layout, tasks
 from ..workspace.prompts import PromptLog
-from .markdown import MarkdownStream
+from .markdown import MarkdownStream  # noqa: F401  (the answer)
 from .theme import theme, toolbar_style
 
 BUILTIN = {
@@ -73,60 +73,98 @@ def copy_to_clipboard(text: str) -> str:
     return f"sent {len(text)} characters to the terminal's clipboard (OSC 52)"
 
 
+GUTTER = "│ "
+
+
 class Renderer:
-    """What the agent does, as it happens: the answer as Markdown, tool calls as one line each."""
+    """What the agent does, kept apart from what it answers:
+
+      ── mlhs ─────────────            a turn begins
+      │ Reading the retry config.      what it says while it works (text of a step with tool calls)
+      │ → read src/Retry.java          a tool call
+      │   ✓ src/Retry.java: lines …    its result, one line
+      │ ◆ checkpoint: …                the harness's own notes (checks, critic, hints given)
+
+      The answer, as Markdown           the text of the last step (no tool calls), without the gutter
+
+    A step's text is held until the step ends: then it is clear whether it was talk on the way (it
+    goes into the gutter) or the answer. What the model does right now (thinking, writing, a tool)
+    is in the status bar, not in the transcript (`state`).
+    """
 
     def __init__(self, console: Console):
         self.c = console
-        self.md = MarkdownStream(console)
-        self.thinking = False
+        self.step: list[str] = []
+        self.state = ""
+
+    def begin(self) -> None:
+        self.c.print()
+        self.c.print("── mlhs " + "─" * max(0, min(self.c.width, 100) - 8), highlight=False, soft_wrap=True)
+        self.step, self.state = [], "waiting for the model"
+
+    def _gutter(self, text: str) -> None:
+        for line in text.splitlines() or [""]:
+            self.c.print(f"[note]{GUTTER}{_esc(line)}[/note]", highlight=False, soft_wrap=False)
+
+    def _talk(self) -> None:
+        """The step's text so far was talk on the way: into the gutter."""
+        text = "".join(self.step).strip()
+        self.step = []
+        if text:
+            self._gutter(text)
 
     def end_text(self) -> None:
-        self.md.flush()
+        """The run ends here: what the step said is the answer."""
+        text = "".join(self.step).strip()
+        self.step, self.state = [], ""
+        if text:
+            self.c.print()
+            md = MarkdownStream(self.c)
+            md.feed(text + "\n")
+            md.flush()
 
     def __call__(self, kind: str, data: Any) -> None:
         if kind == "text":
-            self.thinking = False
-            self.md.feed(data)
+            self.step.append(data)
+            self.state = "writing"
         elif kind == "reasoning":
-            if not self.thinking and not self.md.buffer:
-                self.c.print("[note]thinking…[/note]")
-                self.thinking = True
+            self.state = "thinking"
         elif kind == "tool_start":
-            self.end_text()
-            self.thinking = False
-            self.c.print(f"[tool]→[/tool] [note]{_esc(data['summary'])}[/note]", highlight=False)
+            self._talk()
+            self.state = f"running {data['name']}"
+            self.c.print(f"[tool]{GUTTER}→ {_esc(data['summary'])}[/tool]", highlight=False)
         elif kind == "tool_end":
+            self.state = "waiting for the model"
             result = data["result"]
             first = (result.splitlines() or [""])[0]
             if result.startswith("Error:"):
-                self.c.print(f"  [err]✗ {_esc(first[:200])}[/err]", highlight=False)
+                self.c.print(f"[err]{GUTTER}  ✗ {_esc(first[:200])}[/err]", highlight=False)
             else:
                 more = result.count("\n")
-                self.c.print(f"  [note]✓ {_esc(first[:120])}{f' (+{more} lines)' if more else ''}[/note]",
+                self.c.print(f"[note]{GUTTER}  ✓ {_esc(first[:120])}{f' (+{more} lines)' if more else ''}[/note]",
                              highlight=False)
         elif kind == "compacting":
-            self.end_text()
-            self.c.print(f"[note]compacting: the model summarizes {data['messages']} messages…[/note]")
+            self._talk()
+            self.state = "compacting"
+            self._gutter(f"◆ compacting: the model summarizes {data['messages']} messages…")
         elif kind == "compacted":
-            self.c.print(f"[note]compacted: {data['messages']} messages summarized, {data['kept']} kept[/note]")
+            self._gutter(f"◆ compacted: {data['messages']} messages summarized, {data['kept']} kept")
         elif kind == "steered":
-            self.end_text()
-            self.c.print(f"[hint]↳[/hint] [note]given to the agent: {_esc(data['text'][:200])}[/note]")
+            self._talk()
+            self._gutter(f"↳ given to the agent: {data['text'][:200]}")
         elif kind == "check":
-            self.end_text()
+            self._talk()
             found = data["problems"]
-            self.c.print(f"[mark]◆[/mark] [note]check of the report: "
-                         f"{'every citation verified' if not found else str(len(found)) + ' to fix'}[/note]")
+            self._gutter(f"◆ check of the report: {'every citation verified' if not found else str(len(found)) + ' to fix'}")
         elif kind == "critic":
+            self._talk()
             if data["verdict"] == "…":
-                self.c.print("[mark]◆[/mark] [note]critic: does the report answer the question?…[/note]")
+                self.state = "the critic reads the report"
             else:
-                self.c.print(f"[mark]◆[/mark] [note]critic: {_esc(data['verdict'])}"
-                             + (f" — {_esc(data['notes'][:300])}" if data["verdict"] != "answers" else "") + "[/note]")
+                self._gutter(f"◆ critic: {data['verdict']}" + (f" — {data['notes'][:300]}" if data["verdict"] != "answers" else ""))
         elif kind == "focus":
-            self.end_text()
-            self.c.print(f"[mark]◆[/mark] [note]{_esc(data['text'])}[/note]")
+            self._talk()
+            self._gutter(f"◆ {data['text']}")
         elif kind == "turn_end":
             self.end_text()
 
@@ -181,15 +219,26 @@ class Repl:
             self.agent.session = sessions.Session(self.notes, self.agent.model_id)
 
     def toolbar(self) -> str:
+        """Two lines under the input: where things stand, and what the keys do now."""
         a = self.agent
-        if self.running is not None and not self.running.done():
-            queued = f" · {len(self.follow)} queued" if self.follow else ""
-            return f" working · Enter: a hint for its next step · +text: after the run{queued} · Ctrl+C: stop "
         used = a.usage.last_prompt or compaction.estimate(a.messages)
         pct = int(100 * used / a.window) if a.window else 0
         thinking = f" · thinking {a.thinking}" if a.thinking else ""
-        return (f" {a.model_id}{thinking} · context {used:,}/{a.window:,} ({pct}%) · task {layout.task_id(self.notes)}"
-                f" · {len(a.messages)} messages ")
+        parts = [f"{a.model_id}{thinking}", f"context {pct}%", f"task {layout.task_id(self.notes)}"]
+        case = a.focus.case if a.focus is not None else None
+        if case is not None and case.opened:
+            limit = a.focus.limit()
+            parts.append(f"case {case.calls}/{limit} calls, {case.since_progress} since new evidence, "
+                         f"{len(case.evidence)} evidence")
+        working = self.running is not None and not self.running.done()
+        if working:
+            queued = f" · {len(self.follow)} queued" if self.follow else ""
+            first = f" ▶ {self.render.state or 'working'} · " + " · ".join(parts) + " "
+            keys = f" Enter: a hint for its next step · +text: after the run{queued} · Ctrl+C: stop "
+        else:
+            first = " " + " · ".join(parts) + f" · {len(a.messages)} messages "
+            keys = " /help · Esc, Enter: new line · Ctrl+C on an empty line: quit "
+        return first + "\n" + keys
 
     # ------------------------------------------------------------------ typing while the agent works
 
@@ -384,6 +433,7 @@ class Repl:
     async def turn(self, prompt: str, require: str | None = None) -> None:
         loop = asyncio.get_running_loop()
         self.log.submit(prompt)
+        self.render.begin()
         run = asyncio.ensure_future(self.agent.run(prompt, self.render, require))
         self.running = run
         run.add_done_callback(lambda _: self._exit_prompt())
@@ -419,7 +469,8 @@ class Repl:
                     self.say(f"{len(self.agent.steering)} hint(s) not given: the run stopped", "warn")
                 self.agent.steering.clear()
         u = self.agent.usage
-        self.say(f"context {u.last_prompt:,} tokens · total in {u.prompt:,} out {u.completion:,}")
+        self.console.print()
+        self.say(f"── {u.last_prompt:,} tokens of context · {u.prompt:,} in, {u.completion:,} out so far")
 
     async def inbox(self, arg: str) -> None:
         words = arg.split(maxsplit=1)
@@ -552,6 +603,7 @@ class Repl:
                                                completer=Commands(self.prompts, [m.id for m in self.models]),
                                                complete_while_typing=False, bottom_toolbar=self.toolbar,
                                                style=toolbar_style(), include_default_pygments_style=False,
+                                               refresh_interval=0.5,
                                                multiline=False, prompt_continuation="  ")
         self.console.print(banner)
         self.say(tasks.status(self.notes))

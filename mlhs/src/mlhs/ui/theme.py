@@ -1,5 +1,5 @@
-"""The terminal's own colours, nothing else: no grey, no dim, no backgrounds, no syntax colours. What
-stands out is bold (or underlined), which reads on any theme, light or dark.
+"""The terminal's own colours, nothing else: no grey, no dim, no backgrounds, no syntax colours, no
+underline (some terminals draw it as a dark bar). What stands out is bold, which reads on any theme.
 
 The REPL prints with named styles (note, tool, ok, warn, err, mark, hint), Markdown with rich's
 markdown.* styles: all of them are set here, so rich's own defaults (cyan on black for inline code,
@@ -20,9 +20,9 @@ STYLES = {
     "markdown.strong": "bold", "markdown.code": "bold", "markdown.code_block": "none",
     "markdown.block_quote": "none", "markdown.list": "none", "markdown.item": "none",
     "markdown.item.bullet": "bold", "markdown.item.number": "bold", "markdown.hr": "none",
-    "markdown.h1.border": "none", "markdown.h1": "bold underline", "markdown.h2": "bold underline",
-    "markdown.h3": "bold", "markdown.h4": "bold", "markdown.h5": "underline", "markdown.h6": "italic",
-    "markdown.h7": "italic", "markdown.link": "underline", "markdown.link_url": "underline",
+    "markdown.h1.border": "none", "markdown.h1": "bold", "markdown.h2": "bold",
+    "markdown.h3": "bold", "markdown.h4": "bold", "markdown.h5": "bold", "markdown.h6": "italic",
+    "markdown.h7": "italic", "markdown.link": "none", "markdown.link_url": "none",
     "markdown.s": "strike", "markdown.table.border": "none", "markdown.table.header": "bold",
     "table.header": "bold", "table.footer": "bold", "table.cell": "none", "table.title": "bold",
     "rule.line": "none", "prompt": "none", "prompt.choices": "bold", "prompt.default": "bold",
