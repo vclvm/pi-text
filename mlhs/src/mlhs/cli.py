@@ -237,10 +237,10 @@ def main(argv: list[str] | None = None) -> int:
             config_file = cfg.path or cfg.home / "config.yaml"
             if args.action == "show":
                 print(sandbox.profile(areas.notes, str(cfg.home), str(config_file), areas.project,
-                                      extra_reads=cfg.sandbox_reads), end="")
+                                      extra_reads=sandbox.reads_for(cfg.sandbox_reads, cfg.ca_certs)), end="")
                 return 0
             ok, rows = sandbox.test(areas.notes, cfg.home, config_file, areas.project, cfg.url, cfg.proxy,
-                                    cfg.sandbox_reads)
+                                    sandbox.reads_for(cfg.sandbox_reads, cfg.ca_certs), cfg.ca_certs)
             print("\n".join(rows))
             print("Seatbelt works here: `sandbox: auto` uses it from now on" if ok else
                   "Seatbelt doesn't behave as expected here: mlhs runs without it (sandbox: off to stop asking)")
@@ -249,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             use, note = sandbox.wanted(cfg.sandbox, cfg.home)
             if use:
                 sandbox.enter(areas.notes, cfg.home, cfg.path or cfg.home / "config.yaml", sys.argv[1:],
-                              areas.project, cfg.sandbox_reads)
+                              areas.project, sandbox.reads_for(cfg.sandbox_reads, cfg.ca_certs))
             if note:
                 print(f"mlhs: {note}", file=sys.stderr)
         quiet_logging(cfg.home / "logs" / "mlhs.log")

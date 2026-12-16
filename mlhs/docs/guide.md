@@ -33,8 +33,10 @@ mlhs config show                   # router, models, Jira, Confluence, proxy, to
 ```
 
 `install.sh` needs Python 3.11 or newer (`--python /path/to/python3` picks one), installs nothing
-system-wide, and follows your pip configuration (company index, proxy). Run it again after
-`git pull`. If `~/.local/bin` isn't in your PATH it says what to add.
+system-wide, and follows your pip configuration (company index, proxy). It copies mlhs into
+`~/.mlhs/venv`, and mlhs runs from there: the checkout can move or change without touching the
+installed one. Run it again after `git pull` to install the new code. If `~/.local/bin` isn't in
+your PATH it says what to add.
 
 `mlhs init` asks for everything mlhs needs, in this order: the proxy for what goes outside the
 company network; your company's CA certificates (a `.crt`/`.pem` file or a folder of them, tried at

@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "3"                       # bump when the profile changes: `mlhs sandbox test` must pass again
+VERSION = "4"                       # bump when the profile changes: `mlhs sandbox test` must pass again
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
 
@@ -53,10 +53,10 @@ SYSTEM_READ = ("/System", "/usr", "/bin", "/sbin", "/Library/Frameworks", "/Libr
 
 def program_paths() -> list[str]:
     """What this Python needs: the venv, the interpreter's install (also when it lives in the home
-    folder: pyenv, uv), every import path (the editable checkout with the bridge), git and rg."""
+    folder: pyenv, uv), every import path, git and rg."""
     paths = {sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.dirname(sys.executable)}
     paths.update(p for p in sys.path if p and os.path.isabs(p))
-    paths.add(str(Path(__file__).resolve().parents[1]))   # mlhs's code (an editable install keeps it in its checkout)
+    paths.add(str(Path(__file__).resolve().parents[1]))   # mlhs's code (in the venv, where install.sh puts it)
     for tool in ("git", "rg"):
         found = shutil.which(tool)
         if found:
@@ -193,7 +193,15 @@ try:
     out["load mlhs"] = "allowed"
 except Exception as e:
     out["load mlhs"] = f"error {type(e).__name__}: {e}"
-router, proxy = sys.argv[5], sys.argv[6]
+router, proxy, ca = sys.argv[5], sys.argv[6], sys.argv[7]
+if ca and ca != "off":
+    try:
+        import mlhs.network
+        mlhs.network.describe_ca(ca); out["load the company's CA certificates"] = "allowed"
+    except Exception as e:
+        out["load the company's CA certificates"] = f"error {e}"
+else:
+    out["load the company's CA certificates"] = "absent"
 if router:
     try:
         import httpx, truststore
@@ -241,11 +249,20 @@ EXPECTED = {"write the notes": "allowed", "write ~/.mlhs/logs": "allowed", "writ
             "write the project": "denied", "write the home folder": "denied", "read ~/.ssh": ("denied", "absent"),
             "read the home folder": "denied", "read other files of the home folder": ("denied", "absent"),
             "load mlhs": "allowed", "reach the router": ("allowed", "absent"), "run rg": ("allowed", "absent"),
-            "run a program it wrote": "denied", "run git": "allowed", "system certificates": "allowed"}
+            "run a program it wrote": "denied", "run git": "allowed", "system certificates": "allowed",
+            "load the company's CA certificates": ("allowed", "absent")}
+
+
+def reads_for(sandbox_reads, ca_certs: str) -> list[str]:
+    """What the config adds to the readable folders: sandbox_reads, and the company's CA file or folder."""
+    extra = [str(p) for p in sandbox_reads or ()]
+    if ca_certs and ca_certs != "off":
+        extra.append(os.path.expanduser(ca_certs))
+    return extra
 
 
 def test(notes: str, home: Path, config: Path, project: str, router: str = "", proxy: str = "",
-         extra_reads: list[str] | tuple = ()) -> tuple[bool, list[str]]:
+         extra_reads: list[str] | tuple = (), ca: str = "") -> tuple[bool, list[str]]:
     """Run the probe under the profile; on success remember it (sandbox: auto uses it from then on)."""
     if not available():
         return False, ["Seatbelt (sandbox-exec) exists only on macOS"]
@@ -255,7 +272,7 @@ def test(notes: str, home: Path, config: Path, project: str, router: str = "", p
         f.write(PROBE)
     try:
         r = subprocess.run([SANDBOX_EXEC, "-f", path, sys.executable, f.name, notes, str(home), project, str(Path.home()),
-                            router, proxy],
+                            router, proxy, ca],
                            capture_output=True, text=True, timeout=120, env=environment())
     finally:
         os.remove(f.name)

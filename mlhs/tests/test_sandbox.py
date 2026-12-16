@@ -71,3 +71,25 @@ def test_test_says_where_it_works(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "available", lambda: False)
     ok, rows = sandbox.test(str(tmp_path), tmp_path, tmp_path / "c.yaml", str(tmp_path))
     assert not ok and "only on macOS" in rows[0]
+
+
+def test_the_company_ca_is_readable_under_seatbelt(tmp_path):
+    ca = tmp_path / "certs" / "corp.crt"
+    assert sandbox.reads_for(["/opt/jdk"], str(ca)) == ["/opt/jdk", str(ca)]
+    assert sandbox.reads_for([], "off") == [] and sandbox.reads_for([], "") == []
+    text = sandbox.profile(str(tmp_path / "n"), str(tmp_path / "h"), str(tmp_path / "h" / "c.yaml"),
+                           extra_reads=sandbox.reads_for([], str(ca)))
+    reads = text.split("(deny file-read*)")[1].split("(deny file-write*)")[0]
+    assert f'(subpath "{os.path.realpath(ca)}")' in reads
+
+
+def test_an_unreadable_ca_is_said_not_thrown(tmp_path):
+    from mlhs.config import ConfigError
+    from mlhs.network import ssl_context
+    ca = tmp_path / "corp.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n")
+    ca.chmod(0)
+    if os.access(ca, os.R_OK):                       # root reads anything
+        pytest.skip("running as root")
+    with pytest.raises(ConfigError, match="can't read"):
+        ssl_context(str(ca))

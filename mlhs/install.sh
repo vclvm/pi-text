@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Installs mlhs (or updates it) for the current user, from this checkout:
-#   ~/.mlhs/venv            a virtual environment with mlhs and its libraries (nothing system-wide)
+#   ~/.mlhs/venv            a virtual environment with a copy of mlhs and its libraries (nothing
+#                           system-wide); mlhs runs from there, not from this checkout
 #   ~/.local/bin/mlhs       the command, linked from the venv
-# Run it again after `git pull`: the install is editable, so code changes need no reinstall, but new
-# libraries do. pip uses your own pip configuration (a company index or proxy in ~/.config/pip/pip.conf
-# or PIP_INDEX_URL / HTTPS_PROXY).
+# Run it again after `git pull`: it copies the new code over the old. pip uses your own pip
+# configuration (a company index or proxy in ~/.config/pip/pip.conf or PIP_INDEX_URL / HTTPS_PROXY).
 #
 #   ./install.sh [--python /path/to/python3]
 set -euo pipefail
@@ -45,11 +45,15 @@ if [[ ! -x "$home/venv/bin/python" ]] || ! ok_python "$home/venv/bin/python"; th
   "$python" -m venv "$home/venv"
 fi
 "$home/venv/bin/python" -m pip install --quiet --upgrade pip
-"$home/venv/bin/python" -m pip install --quiet -e "$here"
+# The libraries and mlhs, then mlhs again: the code of this checkout replaces the copy even when the
+# version number is the same
+"$home/venv/bin/python" -m pip install --quiet "$here"
+"$home/venv/bin/python" -m pip install --quiet --no-deps --force-reinstall "$here"
+rm -rf "$here/build" "$here/src/mlhs.egg-info"      # what building left in the checkout
 
 ln -sf "$home/venv/bin/mlhs" "$bin/mlhs"
 
-echo "installed: $("$home/venv/bin/python" -c 'import mlhs, sys; print("mlhs from", mlhs.__path__[0], "on Python", sys.version.split()[0])')"
+echo "installed: $(cd "$home" && "$home/venv/bin/python" -c 'import mlhs, sys; print("mlhs in", mlhs.__path__[0], "on Python", sys.version.split()[0])')"
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) echo "add $bin to PATH, e.g. in ~/.bashrc or ~/.zshrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;

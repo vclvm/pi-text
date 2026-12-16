@@ -36,7 +36,10 @@ CA_SUFFIXES = (".crt", ".pem", ".cer")
 
 def _certificates(path: Path) -> list[bytes | str]:
     """The certificates of a file: PEM text (any number) or one DER certificate."""
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise ConfigError(f"network.ca_certs: can't read {path}: {e.strerror or e}") from None
     if b"-----BEGIN CERTIFICATE-----" in data:
         return [data.decode("ascii", errors="ignore")]
     if data[:1] == b"\x30":                                # DER: an ASN.1 sequence
@@ -47,7 +50,10 @@ def _certificates(path: Path) -> list[bytes | str]:
 def ca_files(ca_certs: str) -> list[Path]:
     path = Path(os.path.expanduser(ca_certs))
     if path.is_dir():
-        files = sorted(p for p in path.iterdir() if p.suffix.lower() in CA_SUFFIXES and p.is_file())
+        try:
+            files = sorted(p for p in path.iterdir() if p.suffix.lower() in CA_SUFFIXES and p.is_file())
+        except OSError as e:
+            raise ConfigError(f"network.ca_certs: can't read {path}: {e.strerror or e}") from None
         if not files:
             raise ConfigError(f"network.ca_certs: no .crt, .pem or .cer file in {path}")
         return files
