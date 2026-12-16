@@ -47,7 +47,7 @@ functions_of() {
 
 # ------------------------------------------------------------------------------------------ init
 
-t "init moves ~/.pi-workspace, makes the paths shorter and moves every project into the new layout"
+t "init moves ~/.pi-workspace to ~/mlhs_workspace, makes the paths shorter and moves every project into the new layout"
 h=$(home move)
 o=$h/.pi-workspace/Projects/api
 mkdir -p "$h/Projects/api" "$o"/{.memory,history,designs,context} "$h/.pi-workspace/Projects/web/.memory" "$h/.pi-workspace/Notes/Vault/.memory"
@@ -57,7 +57,7 @@ print t0 >"$o/history/2026-11-01_10-00-00_task.md"; print p0 >"$o/history/2026-1
 print d >"$o/designs/2026-11-05_12-00-00_x_design.md"; print d0 >"$o/designs/2026-10-01_12-00-00_y_design.md"
 print l >"$o/context/app.log"; print v >"$h/.pi-workspace/Notes/Vault/memory.md"
 pibox $h init
-w=$h/.projects_workspace/api
+w=$h/mlhs_workspace/api
 check "init succeeds: $OUT" same $RC 0
 check "old folder gone" hasnt "$h/.pi-workspace"
 check "rules in .context" has "$w/.context/AGENTS.md"
@@ -69,16 +69,16 @@ check "an earlier report to the first task" has "$w/tasks/initial/2026-10-01_12-
 check "the archived task's text to its folder" same "$(<"$w/tasks/initial/task.md")" t0
 check "its progress stays in the archive" has "$w/.context/archive/2026-11-01_10-00-00_progress.md"
 check "the current task stays" has "$w/current-task.md"
-check "no Projects/ level" hasnt "$h/.projects_workspace/Projects"
-check "another project too" has "$h/.projects_workspace/web/.context/state"
-check "the vault's notes in .vault" has "$h/.projects_workspace/.vault/.context/memory.md"
+check "no Projects/ level" hasnt "$h/mlhs_workspace/Projects"
+check "another project too" has "$h/mlhs_workspace/web/.context/state"
+check "the vault's notes in .vault" has "$h/mlhs_workspace/.vault/.context/memory.md"
 check "pibox run asks for setup" contains "$OUT" "moved the notes folder"
 
 t "a second init changes nothing"
-before=$(cd $h/.projects_workspace && find . | sort)
+before=$(cd $h/mlhs_workspace && find . | sort)
 pibox $h init
 check "succeeds" same $RC 0
-check "same files" same "$(cd $h/.projects_workspace && find . | sort)" "$before"
+check "same files" same "$(cd $h/mlhs_workspace && find . | sort)" "$before"
 
 t "init with the VM running moves nothing and says so"
 h=$(home vmon); mkdir -p "$h/.pi-workspace/Projects/api/.memory"; print m >"$h/.pi-workspace/Projects/api/memory.md"
@@ -87,11 +87,43 @@ check "succeeds" same $RC 0
 check "old folder stays" has "$h/.pi-workspace/Projects/api/memory.md"
 check "says why" contains "$OUT" "the VM is running"
 
-t "an empty ~/.pi-workspace is removed, a folder already there is left alone"
-h=$(home empty); mkdir -p "$h/.pi-workspace"; pibox $h init
+t "empty old folders are removed, a new folder already there is left alone"
+h=$(home empty); mkdir -p "$h/.pi-workspace" "$h/.projects_workspace"; pibox $h init
 check "removed" hasnt "$h/.pi-workspace"
-h=$(home both); mkdir -p "$h/.pi-workspace/x" "$h/.projects_workspace"; pibox $h init
-check "old stays" has "$h/.pi-workspace/x"
+check "removed too" hasnt "$h/.projects_workspace"
+h=$(home both); mkdir -p "$h/.projects_workspace/x" "$h/mlhs_workspace"; pibox $h init
+check "old stays" has "$h/.projects_workspace/x"
+
+t "init moves ~/.projects_workspace to ~/mlhs_workspace and fixes the paths inside, smartly"
+h=$(home rename)
+o=$h/.projects_workspace/api
+mkdir -p "$h/Projects/api" "$o"/{.context/state,.context/sessions,tasks/t1/inbox,inbox,sources}
+print -r -- "Report in $o/tasks/t1/r.md and ~/.projects_workspace/api/docs; not $h/.projects_workspace_old/x" >"$o/tasks/t1/r.md"
+print -r -- $'## Project\nnotes at '"$o" >"$o/.context/memory.md"
+print -r -- "{\"memorySha\": \"$(sha256sum <"$o/.context/memory.md" | cut -d' ' -f1)\", \"files\": {}}" >"$o/.context/state/state.json"
+print -r -- "{\"path\": \"$o/tasks/t1/r.md\"}" >"$o/.context/sessions/s.jsonl"
+print -r -- "log line naming $o" >"$o/inbox/app.log"
+print -r -- "old log naming $o" >"$o/tasks/t1/inbox/old.log"
+print -r -- "export naming $o" >"$o/sources/dump.txt"
+printf 'bin\0ary %s' "$o" >"$o/tasks/t1/blob.bin"
+yq -i '.folders.notes = "~/.projects_workspace"' "$h/.pi-sandbox/config.yaml"
+pibox $h init
+n=$h/mlhs_workspace/api
+check "init succeeds: $OUT" same $RC 0
+check "moved" has "$n/tasks/t1/r.md"
+check "old gone" hasnt "$h/.projects_workspace"
+check "folders.notes back to the default" same "$(yq '.folders.notes' "$h/.pi-sandbox/config.yaml")" ""
+check "report: full path" contains "$(<"$n/tasks/t1/r.md")" "Report in $n/tasks/t1/r.md"
+check "report: ~ path" contains "$(<"$n/tasks/t1/r.md")" "~/mlhs_workspace/api/docs"
+check "report: a longer name untouched" contains "$(<"$n/tasks/t1/r.md")" "$h/.projects_workspace_old/x"
+check "memory" same "$(<"$n/.context/memory.md")" "## Project"$'\n'"notes at $n"
+check "memory's hash follows" same "$(yq -p json '.memorySha' "$n/.context/state/state.json")" "$(sha256sum <"$n/.context/memory.md" | cut -d' ' -f1)"
+check "sessions" contains "$(<"$n/.context/sessions/s.jsonl")" "$n/tasks/t1/r.md"
+check "inbox untouched" same "$(<"$n/inbox/app.log")" "log line naming $o"
+check "archived inbox untouched" same "$(<"$n/tasks/t1/inbox/old.log")" "old log naming $o"
+check "sources untouched" same "$(<"$n/sources/dump.txt")" "export naming $o"
+check "binary untouched" contains "$(cat -v "$n/tasks/t1/blob.bin")" "$o"
+check "said so" contains "$OUT" "now name ~/mlhs_workspace"
 
 t "init tells of a newer Pi; on a terminal it asks, and writes it only after a yes"
 h=$(home piup)
@@ -125,7 +157,7 @@ rm -f "$TMP/bin/npm"
 t "pibox task new files the task in its folder and starts a new one"
 h=$(home task); mkdir -p "$h/Projects/api"; pibox $h init >/dev/null
 CWD=$h/Projects/api pibox $h task new
-w=$h/.projects_workspace/api
+w=$h/mlhs_workspace/api
 check "first: $OUT" same $RC 0
 first=$(<"$w/.context/state/task-id")
 print "the first task" >"$w/current-task.md"; print "half" >"$w/.context/progress.md"
@@ -139,12 +171,26 @@ check "progress archived under the new id" same "$(<"$w/.context/archive/${id}_p
 check "the template in its place" has "$w/current-task.md"
 check "tasks.tsv" same "$(tail -1 "$w/.context/state/tasks.tsv")" "$first"$'\t'"$id"
 
+t "pibox task new moves inbox/ into the old task's folder with a list, like Pi"
+mkdir -p "$w/inbox/dumps"; print hello >"$w/inbox/app.log"; print x >"$w/inbox/.DS_Store"
+print 1 >"$w/inbox/dumps/a.csv"; print 2 >"$w/inbox/dumps/b.csv"
+CWD=$h/Projects/api pibox $h task new
+check "ran: $OUT" same $RC 0
+check "the log moved" same "$(<"$w/tasks/$id/inbox/app.log")" hello
+check "the folder moved" has "$w/tasks/$id/inbox/dumps/b.csv"
+check ".DS_Store stays" has "$w/inbox/.DS_Store"
+check "inbox emptied" hasnt "$w/inbox/app.log"
+listing=$(<"$w/tasks/$id/inbox.md")
+check "the list: $listing" contains "$listing" $'# Inbox of task '"$id"$'\n\nMoved here from inbox/ on '
+check "the log's line" contains "$listing" $'(a new task started):\n\n- app.log — 6 bytes, sha256 5891b5b522d5df08\n- dumps/ — folder, 2 files'
+check "said so" contains "$OUT" "inbox/: 2 moved"
+
 # ------------------------------------------------------------------------------- memory import
 
 h=$(home import)
 mkdir -p "$h/Projects/AllServices/backend/svc-one" "$h/Projects/AllServices/svc-two"
 pibox $h init >/dev/null
-s=$h/.projects_workspace/OldService
+s=$h/mlhs_workspace/OldService
 mkdir -p "$s/.context/memory" "$s/.context/state" "$s/.context/archive" "$s/tasks/initial" "$s/tasks/2026-11-01_10-00-00"
 print -r -- $'# Project memory\n<!-- hint -->\nSee memory/kafka.md. Entry: src/App.java' >"$s/.context/memory.md"
 print "consumers in src/consumer" >"$s/.context/memory/kafka.md"
@@ -153,7 +199,7 @@ print first >"$s/tasks/initial/task.md"; print r >"$s/tasks/2026-11-01_10-00-00/
 print -r -- $'initial\t2026-11-01_10-00-00' >"$s/.context/state/tasks.tsv"; print 2026-11-01_10-00-00 >"$s/.context/state/task-id"
 print "first done" >"$s/.context/archive/2026-11-01_10-00-00_progress.md"
 print "current" >"$s/current-task.md"; print "current half" >"$s/.context/progress.md"
-a=$h/.projects_workspace/AllServices
+a=$h/mlhs_workspace/AllServices
 
 t "memory import --at: the old project's notes, its code now in a folder of this one"
 CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/OldService --at backend/svc-one
@@ -180,7 +226,7 @@ check "one line" same "$(grep -c '^- svc-one ' "$a/.context/AGENTS.md")" 1
 t "memory import: a name from --as made usable, a folder of the same name found, errors"
 CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/svc-two --as "Svc  Two!" 2>/dev/null || true
 check "no notes there: refused" same $RC 1
-cp -R "$s" "$h/.projects_workspace/svc-two"
+cp -R "$s" "$h/mlhs_workspace/svc-two"
 CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/svc-two --as "Svc  Two!"
 check "succeeds: $OUT" same $RC 0
 check "name normalized" has "$a/.context/memory/svc-two.md"
@@ -191,14 +237,14 @@ CWD=$h/Projects/AllServices pibox $h memory import
 check "usage" contains "$OUT" "usage: pibox memory import"
 
 t "memory import of a project without tasks (a counter from 0 must not stop pibox)"
-mkdir -p "$h/.projects_workspace/bare/.context"; print "only memory" >"$h/.projects_workspace/bare/.context/memory.md"
+mkdir -p "$h/mlhs_workspace/bare/.context"; print "only memory" >"$h/mlhs_workspace/bare/.context/memory.md"
 CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/bare
 check "succeeds: $OUT" same $RC 0
 check "0 tasks" contains "$OUT" "tasks:  0"
 
 t "memory import of a service worked on in two folders: merged, nothing of one overwrites the other"
 for d in old-a old-b; do
-  x=$h/.projects_workspace/$d; mkdir -p "$x/.context/memory" "$x/tasks/initial"
+  x=$h/mlhs_workspace/$d; mkdir -p "$x/.context/memory" "$x/tasks/initial"
   print -r -- "memory of $d; see memory/db.md" >"$x/.context/memory.md"
   print "db notes of $d" >"$x/.context/memory/db.md"
   print "task of $d" >"$x/tasks/initial/task.md"
@@ -217,7 +263,7 @@ check "b's task, not over a's" same "$(<"$a/tasks/svc-one/initial-2/task.md")" "
 check "the first import's files went (--force)" hasnt "$m/svc-one-kafka.md"
 check "another service's topic stays" has "$m/svc-one-ui.md"
 check "the list of what it made" contains "$(<"$a/.context/state/imports/svc-one.txt")" "svc-one-db-2.md"
-check "the sources untouched" has "$h/.projects_workspace/old-a/.context/memory.md"
+check "the sources untouched" has "$h/mlhs_workspace/old-a/.context/memory.md"
 CWD=$h/Projects/AllServices pibox $h memory import $h/Projects/old-a $h/Projects/old-a --at backend/svc-one --as y
 check "the same notes twice: refused" contains "$OUT" "given twice"
 

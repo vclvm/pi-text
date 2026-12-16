@@ -16,3 +16,6 @@ models.json
 
 # Bridge debug dumps (contain prompts and code)
 bridge-dumps/
+
+# Python packaging
+*.egg-info/

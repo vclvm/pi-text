@@ -127,8 +127,12 @@ cmd_init() {
   pi_update
   ask_services "${1:-}"
   local profile notes p; profile=$(yq '.vm.profile // "pi"' "$CONFIG"); notes=$(yq '.folders.notes // ""' "$CONFIG")
+  local od named=${~notes}
+  for od in $OLD_NOTES_DIRS; do                                     # an old default, named: the default now
+    if [[ -n "$notes" && "${named:A}" == "${od:A}" ]]; then yq -i '.folders.notes = ""' "$CONFIG"; notes=""; fi
+  done
   [[ -n "$notes" ]] || move_notes "$profile" || true                # only the default folder moves
-  notes=${notes:-$HOME/.projects_workspace}; notes=${~notes}
+  notes=${notes:-$NOTES_DEFAULT}; notes=${~notes}
   local projects vault; projects=$(yq '.folders.projects // ""' "$CONFIG"); vault=$(yq '.folders.vault // ""' "$CONFIG")
   [[ -z "$projects" || "$projects" == /Users/you/* ]] || flatten_notes "$notes" "${~projects}" "${~vault}" "$profile"
   if [[ -d "$notes" && -n "$(old_layouts "$notes")" ]]; then
@@ -152,23 +156,74 @@ cmd_init() {
   docker_tools
 }
 
-# The notes folder's default was ~/.pi-workspace, now ~/.projects_workspace. move_notes <VM profile>
-# moves the old one with every project's task, memory and history in it, if it has anything, the
-# new one isn't there yet and folders.notes doesn't name a folder of its own. Not while the VM runs:
-# it shares the folder with the containers. 0 = moved; 1 = not (nothing to move, or said why).
+# The notes folder's default is ~/mlhs_workspace; it was ~/.projects_workspace, and ~/.pi-workspace
+# before that. move_notes <VM profile> moves the newest old one that has anything in it, when the new
+# one isn't there yet and folders.notes doesn't name a folder of its own, then fixes the paths inside
+# (rewrite_notes_paths). Empty old ones go. Not while the VM runs: it shares the folder with the
+# containers. 0 = moved; 1 = not (nothing to move, or said why).
 vm_on() { have colima && colima status -p "$1" >/dev/null 2>&1 }   # vm_on <profile>: before load_config too
-
+NOTES_DEFAULT=$HOME/mlhs_workspace
+OLD_NOTES_DIRS=("$HOME/.projects_workspace" "$HOME/.pi-workspace")
+old_notes() {                               # the newest old notes folder with something in it
+  local d
+  for d in $OLD_NOTES_DIRS; do
+    if [[ -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]; then print -r -- "$d"; return 0; fi
+  done
+  return 1
+}
 move_notes() {
-  local old="$HOME/.pi-workspace" new="$HOME/.projects_workspace"
-  [[ -d "$old" && ! -e "$new" ]] || return 1
-  if [[ -z "$(ls -A "$old" 2>/dev/null)" ]]; then rmdir "$old" 2>/dev/null || true; return 1; fi
+  local new=$NOTES_DEFAULT old d
+  for d in $OLD_NOTES_DIRS; do
+    if [[ -d "$d" && -z "$(ls -A "$d" 2>/dev/null)" ]]; then rmdir "$d" 2>/dev/null || true; fi
+  done
+  [[ ! -e "$new" ]] || return 1
+  old=$(old_notes) || return 1
   if vm_on "$1"; then
-    warn "the notes folder is now ~/.projects_workspace, but the VM is running and shares ~/.pi-workspace with the containers: pibox down --vm, then pibox init (or pibox setup) moves it; until then ~/.pi-workspace stays in use"
+    warn "the notes folder is now ~/${new#$HOME/}, but the VM is running and shares ~/${old#$HOME/} with the containers: pibox down --vm, then pibox init (or pibox setup) moves it; until then ~/${old#$HOME/} stays in use"
     return 1
   fi
   mv "$old" "$new"
+  rewrite_notes_paths "$new" "$old"
   touch "$CONFIG"                            # the generated files still name the old folder: pibox run asks for setup
-  print -r -- "moved the notes folder with the projects' tasks, memory and history: ~/.pi-workspace → ~/.projects_workspace"
+  print -r -- "moved the notes folder with the projects' tasks, memory and history: ~/${old#$HOME/} → ~/${new#$HOME/}"
+  for d in $OLD_NOTES_DIRS; do
+    [[ ! -d "$d" ]] || warn "~/${d#$HOME/} is still there with files of its own: look at it, it isn't in use any more"
+  done
+}
+
+# rewrite_notes_paths <new> <old>: the notes' own text files (reports, memory, case files, sessions,
+# state) that name the old folder, by its full path or as ~/…, name the new one. Not the files people
+# gave (inbox/, tasks/*/inbox/, sources/), no binary files, nothing over 20 MB, and only whole path
+# names (…/.projects_workspace followed by /, a quote, a space or the end). When memory.md changes,
+# its hash in state.json follows, if it matched before: Pi tells its own writes from hand edits by it.
+sha256_of() { if (( $+commands[shasum] )); then shasum -a 256 <"$1"; else sha256sum <"$1"; fi | cut -d' ' -f1 }
+rewrite_notes_paths() {
+  local new=$1 old=$2 f n=0 tilde_old="~/${2#$HOME/}" tilde_new="~/${1#$HOME/}" mem state stored matched=0
+  local -a files
+  files=(${(f)"$(cd "$new" && grep -rIlF -e "$old" -e "$tilde_old" --exclude-dir=inbox --exclude-dir=sources . 2>/dev/null)"})
+  (( $#files )) || return 0
+  for mem in "$new"/**/.context/memory.md(ND); do        # each project's memory: was its hash current?
+    state="${mem:h}/state/state.json"
+    [[ -f "$state" ]] || continue
+    stored=$(yq -p json '.memorySha // ""' "$state" 2>/dev/null)
+    [[ "$stored" == "$(sha256_of "$mem")" ]] && print -r -- "$mem" >>"$new/.rewrite-$$"
+  done
+  for f in $files; do
+    f="$new/${f#./}"
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    (( $(wc -c <"$f") < 20000000 )) || continue
+    OLD=$old NEW=$new TOLD=$tilde_old TNEW=$tilde_new perl -pi -e '
+      s{\Q$ENV{OLD}\E(?=[/"\x27`\s)\],;:]|$)}{$ENV{NEW}}g;
+      s{\Q$ENV{TOLD}\E(?=[/"\x27`\s)\],;:]|$)}{$ENV{TNEW}}g' "$f" && (( ++n ))
+  done
+  if [[ -f "$new/.rewrite-$$" ]]; then
+    for mem in ${(f)"$(<"$new/.rewrite-$$")"}; do
+      state="${mem:h}/state/state.json"
+      SHA=$(sha256_of "$mem") yq -i -p json -o json '.memorySha = strenv(SHA)' "$state"
+    done
+    rm -f "$new/.rewrite-$$"
+  fi
+  print -r -- "the paths in $n file(s) of the notes now name ~/${new#$HOME/}"
 }
 
 # A project's notes folder: what people write and read in its root (current-task.md, inbox/, and
@@ -828,7 +883,7 @@ load_config() {                             # defaults, then config.yaml on top
   have yq || die "yq not found: brew install yq"
   # set -a exports them, so docker compose sees the same values. The agent gets a clean environment.
   set -a
-  PROJECTS_DIR="" VAULT_DIR="" NOTES_DIR="$HOME/.projects_workspace" OLD_NOTES=0
+  PROJECTS_DIR="" VAULT_DIR="" NOTES_DIR="$NOTES_DEFAULT" OLD_NOTES=0
   CA_CERTS=""
   BRIDGE_PORT=8789 PROXY_PORT=8080 SANDBOX_SUBNET=172.30.0.0/24 MAC_PROXY_PORT="" UPSTREAM_NO_PROXY=""
   EGRESS_ALLOW_PRIVATE="" EGRESS_NO_APPROVAL="" EGRESS_ALLOW_ONLY="" EGRESS_DENY="" EGRESS_PORTS=80,443
@@ -931,11 +986,12 @@ load_config() {                             # defaults, then config.yaml on top
 
   [[ -n "$PROJECTS_DIR" ]] || bad folders "projects is missing: the absolute path of your projects folder"
   [[ -n "$VAULT_DIR" ]] || bad folders "vault is missing: the absolute path of your Obsidian vault"
-  [[ "$NOTES_DIR" == /* ]] || bad folders.notes "must be an absolute path (empty: ~/.projects_workspace)"
-  # The default used to be ~/.pi-workspace: while it is there and the new one isn't, it stays in use;
-  # pibox init and pibox setup move it (move_notes)
-  if [[ "$NOTES_DIR" == "$HOME/.projects_workspace" && ! -e "$NOTES_DIR" && -d "$HOME/.pi-workspace" ]]; then
-    NOTES_DIR="$HOME/.pi-workspace" OLD_NOTES=1
+  [[ "$NOTES_DIR" == /* ]] || bad folders.notes "must be an absolute path (empty: ~/mlhs_workspace)"
+  # The default used to be ~/.projects_workspace (and ~/.pi-workspace): while an old one is there and
+  # the new one isn't, it stays in use; pibox init and pibox setup move it (move_notes)
+  local old_dir
+  if [[ "$NOTES_DIR" == "$NOTES_DEFAULT" && ! -e "$NOTES_DIR" ]] && old_dir=$(old_notes); then
+    NOTES_DIR=$old_dir OLD_NOTES=1
   fi
   typeset -g PROJECTS="${PROJECTS_DIR:A}" VAULT="${VAULT_DIR:A}" NOTES="${NOTES_DIR:A}"
   check_models
@@ -1140,7 +1196,7 @@ cmd_setup() {
   installed_current
   check_config
   if (( OLD_NOTES )) && move_notes "$VM_PROFILE"; then    # see load_config
-    NOTES_DIR="$HOME/.projects_workspace" OLD_NOTES=0; NOTES="${NOTES_DIR:A}"
+    NOTES_DIR="$NOTES_DEFAULT" OLD_NOTES=0; NOTES="${NOTES_DIR:A}"
   fi
   ca_certs
   apt_sources
@@ -1576,6 +1632,36 @@ project_notes() {
   if [[ "$h/" == "$HOME"/* ]]; then old="$NOTES/${h#$HOME/}"; else old="$NOTES/${h#/}"; fi
   [[ -e "$new" || ! -d "$old" ]] || new=$old
   print -r -- "$new"
+}
+
+# archive_inbox <notes> <task id>: the files of inbox/ move to tasks/<task>/inbox/, listed in
+# tasks/<task>/inbox.md (name, size, SHA-256): inbox/ belongs to the task, the next one starts empty.
+# Nothing is deleted. The same as Pi's /task new (extensions/lib/memory.ts) does: keep the two in step.
+archive_inbox() {
+  local notes=$1 task=$2 e name to k size sum dest listing count
+  local -a names lines
+  names=("$notes/inbox"/*(DNon))
+  names=(${names:#*/.DS_Store})
+  (( $#names )) || return 0
+  dest="$notes/tasks/$task/inbox" listing="$notes/tasks/$task/inbox.md"
+  mkdir -p "$dest"
+  for e in $names; do
+    name=${e:t} to="$dest/${e:t}"
+    for (( k = 2; k < 1000; k++ )); do [[ -e "$to" ]] || break; to="$dest/${e:t}-$k"; done
+    if [[ -d "$e" && ! -L "$e" ]]; then
+      count=$(find "$e" ! -type d | wc -l); count=${count//[[:space:]]/}
+      lines+=("- ${to:t}/ — folder, $count files")
+    else
+      size=$(wc -c <"$e"); size=${size//[[:space:]]/}
+      if (( $+commands[shasum] )); then sum=$(shasum -a 256 <"$e"); else sum=$(sha256sum <"$e"); fi
+      lines+=("- ${to:t} — $size bytes, sha256 ${sum[1,16]}")
+    fi
+    mv "$e" "$to"
+  done
+  [[ -e "$listing" ]] || print -r -- "# Inbox of task $task" >"$listing"
+  { print; print -r -- "Moved here from inbox/ on $(date '+%Y-%m-%d %H:%M:%S') (a new task started):"; print
+    print -lr -- $lines; } >>"$listing"
+  print -r -- "inbox/: $#names moved to $dest (listed in $listing)"
 }
 
 # Before, a project's notes were at <notes>/<its path under ~>: <notes>/Projects/api. flatten_notes
@@ -2180,6 +2266,7 @@ task)                                       # the project's task and notes, outs
         print -r -- "archived: $dest"
       fi
       if [[ -f "$c/progress.md" ]]; then mv "$c/progress.md" "$c/archive/${ts}_progress.md"; fi
+      archive_inbox "$n" "$old"
       # Sessions of the old task not merged yet find its text and progress here (extensions/lib/memory.ts)
       print -r -- "$old"$'\t'"$ts" >>"$c/state/tasks.tsv"
       print -r -- "$ts" >"$c/state/task-id"

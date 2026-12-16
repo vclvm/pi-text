@@ -1,5 +1,5 @@
 # Every test of the repository, on each push and pull request: the bridge (pytest), the web policy
-# of the sandbox (pytest + mitmproxy), the Pi extensions (node --test) and pibox (zsh), with the
+# of the sandbox (pytest + mitmproxy), the Pi extensions (node --test), mlhs (mlhs/, pytest) and pibox (zsh), with the
 # versions the images use (python:3.12, node:24, mitmproxy 12.3.1, yq 4).
 name: test
 on:
@@ -33,6 +33,10 @@ jobs:
         run: python -m pytest -q sandbox/test/test_egress_policy.py
       - name: Pi extensions
         run: node --experimental-strip-types --test sandbox/test/*.test.ts
+      - name: mlhs (mlhs/)
+        run: |
+          pip install -q -e "mlhs[dev]"
+          python -m pytest -q mlhs/tests
       - name: pibox
         run: |
           zsh -n bin/pibox

@@ -22,7 +22,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync,
+  statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { archiveDir, contextDir, inboxDir, memoryPath, progressPath, scratchDir, stateDir, taskDir, taskPath, topicRef, topicsDir } from "./layout.ts";
@@ -360,13 +361,51 @@ export function skipSessions(notes: string): number | null {
   }
 }
 
+/** The files of inbox/ move to tasks/<task>/inbox/, listed in tasks/<task>/inbox.md (name, size,
+ *  SHA-256): inbox/ belongs to the task, the next one starts empty. Nothing is deleted. The same as
+ *  `pibox task new` does: keep the two in step. */
+export function archiveInbox(notes: string, task: string, now = new Date()): string[] {
+  const inbox = inboxDir(notes);
+  let names: string[];
+  try { names = readdirSync(inbox).filter((n) => n !== ".DS_Store").sort(); } catch { return []; }
+  if (!names.length) return [];
+  const dest = join(taskDir(notes, task), "inbox");
+  mkdirSync(dest, { recursive: true });
+  const lines: string[] = [];
+  for (const name of names) {
+    const src = join(inbox, name);
+    let to = join(dest, name);
+    for (let n = 2; existsSync(to); n++) to = join(dest, `${name}-${n}`);
+    lines.push(manifestLine(src, to.slice(dest.length + 1)));
+    renameSync(src, to);
+  }
+  const listing = join(taskDir(notes, task), "inbox.md");
+  const head = existsSync(listing) ? "" : `# Inbox of task ${task}\n`;
+  const at = stamp(now).replace("_", " ").replace(/-(\d\d)-(\d\d)$/, ":$1:$2");
+  appendFileSync(listing, `${head}\nMoved here from inbox/ on ${at} (a new task started):\n\n${lines.join("\n")}\n`);
+  return names;
+}
+
+function manifestLine(path: string, name: string): string {
+  const s = lstatSync(path);
+  if (s.isDirectory()) {
+    let count = 0;
+    const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(join(d, e.name)) : count++; };
+    walk(path);
+    return `- ${name}/ — folder, ${count} files`;
+  }
+  const h = createHash("sha256"), fd = openSync(path, "r"), buf = Buffer.alloc(1 << 20);
+  try { for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) h.update(buf.subarray(0, n)); } finally { closeSync(fd); }
+  return `- ${name} — ${s.size} bytes, sha256 ${h.digest("hex").slice(0, 16)}`;
+}
+
 /** What `pibox task new` does, for /task new: the task's text goes into its folder tasks/<id>/task.md,
- *  its progress into .context/archive/,
+ *  its progress into .context/archive/, the files of inbox/ into tasks/<id>/inbox/ (archiveInbox),
  *  the task gets a new id (sessions of the old one still merge into its archive), and the template
  *  (if given) becomes the new current-task.md; without it there is no current task, so the user's
  *  messages are the task. The memory stays. null: a memory update holds the lock, stop it first. */
 export function newTask(notes: string, template: string | null, now = new Date()):
-  { archived: string | null; progress: string | null } | null {
+  { archived: string | null; progress: string | null; inbox: string[] } | null {
   const release = lock(notes);
   if (!release) return null;
   try {
@@ -375,7 +414,7 @@ export function newTask(notes: string, template: string | null, now = new Date()
     for (let n = 1; existsSync(taskDir(notes, ts)) || existsSync(join(archive, `${ts}_progress.md`)); n++) {
       ts = `${stamp(now)}-${n}`;                        // twice within a second
     }
-    const out = { archived: null as string | null, progress: null as string | null };
+    const out = { archived: null as string | null, progress: null as string | null, inbox: [] as string[] };
     for (const d of [inboxDir(notes), archive, scratchDir(notes), taskDir(notes, old), taskDir(notes, ts)]) mkdirSync(d, { recursive: true });
     const task = taskPath(notes);
     if (existsSync(task)) {
@@ -384,6 +423,7 @@ export function newTask(notes: string, template: string | null, now = new Date()
       renameSync(task, out.archived = to);
     }
     if (existsSync(progressPath(notes))) renameSync(progressPath(notes), out.progress = join(archive, `${ts}_progress.md`));
+    out.inbox = archiveInbox(notes, old, now);
     const tasks = join(dir(notes), "tasks.tsv");
     appendFileSync(tasks, `${old}\t${ts}\n`);
     writeAtomic(join(dir(notes), "task-id"), `${ts}\n`);

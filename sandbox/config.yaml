@@ -27,7 +27,7 @@ folders:
   # Your Obsidian vault: the agent can read and write notes
   vault: /Users/you/Notes/Main Vault
   # Notes, the current task and reports of each project, outside its repository so nothing ends
-  # up in git: ~/Projects/api → <notes>/api (`pibox task`), the vault → <notes>/.vault. Empty: ~/.projects_workspace.
+  # up in git: ~/Projects/api → <notes>/api (`pibox task`), the vault → <notes>/.vault. Empty: ~/mlhs_workspace.
   # Must be apart from projects, vault and ~/.pi-sandbox
   notes: ""
 

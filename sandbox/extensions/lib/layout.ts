@@ -3,7 +3,9 @@
  * The root holds what people write and read; the harness keeps its own files in .context/:
  *
  *   current-task.md        the user: the current task
- *   inbox/                 the user, for the agent: logs, dumps, exports the task names
+ *   inbox/                 the user, for the agent: logs, dumps, query results of the current task;
+ *                          a new task moves them to tasks/<id>/inbox/ (memory.ts archiveInbox)
+ *   sources/               the user, for the agent: what outlives tasks (exports, schema dumps)
  *   docs/                  the project's documentation (/document): outlives tasks
  *   tasks/<task id>/       one folder per task: the agent's reports for people
  *                          (<date>_<time>_<2-3 words>_<design|implement|review|test|investigation>.md),

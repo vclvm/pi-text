@@ -329,6 +329,25 @@ test("newTask files the task in its folder and its progress in the archive, like
   assert.deepEqual(taskFiles(notes, "2026-12-11_10-44-43")?.task, again.archived);
 });
 
+test("newTask moves inbox/ into the old task's folder with a list, like pibox task new", () => {
+  const notes = folder();
+  mkdirSync(join(notes, "inbox", "dumps"), { recursive: true });
+  writeFileSync(join(notes, "inbox", "app.log"), "hello\n");
+  writeFileSync(join(notes, "inbox", ".DS_Store"), "x");
+  writeFileSync(join(notes, "inbox", "dumps", "a.csv"), "1");
+  writeFileSync(join(notes, "inbox", "dumps", "b.csv"), "2");
+  const done = newTask(notes, null, new Date(2026, 11, 11, 10, 44, 43))!;
+  assert.deepEqual(done.inbox, ["app.log", "dumps"]);
+  assert.equal(readFileSync(join(notes, "tasks", "initial", "inbox", "app.log"), "utf8"), "hello\n");
+  assert.ok(existsSync(join(notes, "tasks", "initial", "inbox", "dumps", "b.csv")));
+  assert.deepEqual(readdirSync(join(notes, "inbox")), [".DS_Store"]);
+  assert.equal(readFileSync(join(notes, "tasks", "initial", "inbox.md"), "utf8"),
+    "# Inbox of task initial\n\nMoved here from inbox/ on 2026-12-11 10:44:43 (a new task started):\n\n" +
+    "- app.log — 6 bytes, sha256 5891b5b522d5df08\n- dumps/ — folder, 2 files\n");
+  assert.deepEqual(newTask(notes, null)!.inbox, []);    // empty now: nothing to move, no list
+  assert.ok(!existsSync(join(notes, "tasks", "2026-12-11_10-44-43", "inbox.md")));
+});
+
 test("newTask waits for a memory update that holds the lock", () => {
   const notes = folder();
   writeFileSync(join(notes, "current-task.md"), "task\n");

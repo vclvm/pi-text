@@ -348,16 +348,16 @@ You don't need Pi, Node.js or Python on the Mac: Pi runs in the agent's containe
 - `~/Projects`: all your projects. The agent can read a neighbouring API's sources and work on
   several repositories in one session;
 - your **Obsidian vault**: notes it reads, and research results it writes there;
-- the **notes folder** (`folders.notes`, default `~/.projects_workspace`): per project its task, rules,
+- the **notes folder** (`folders.notes`, default `~/mlhs_workspace`): per project its task, rules,
   notes and reports, outside the repository so none of it ends up in git (§7.2). It used to be
-  `~/.pi-workspace`: `pibox init` (or `pibox setup`) moves that one, with everything in it, when it
-  isn't empty, `~/.projects_workspace` doesn't exist yet and `folders.notes` is empty; not while the
-  VM runs (`pibox down --vm` first). After the move `pibox run` asks for `pibox setup` and `pibox up`.
-
-Nothing else in your home folder exists for it.
-
-**Why these rules:**
-
+  `~/.projects_workspace` (and before that `~/.pi-workspace`): `pibox init` (or `pibox setup`) moves
+  the old one, with everything in it, when it isn't empty, `~/mlhs_workspace` doesn't exist yet and
+  `folders.notes` is empty or names the old default (it is then reset to empty); not while the VM
+  runs (`pibox down --vm` first). After the move, the notes' own text files that name the old folder
+  (reports, memory, state, sessions) name the new one: whole path names only, never the files you gave
+  (`inbox/`, `tasks/*/inbox/`, `sources/`), nor binary ones; a memory's hash in `state.json` follows,
+  so the next update doesn't take it for a hand edit. Then `pibox run` asks for `pibox setup` and
+  `pibox up`.
 - **Keep both outside `~/Documents`, `~/Desktop` and iCloud Drive if you can**, for example
   `~/Projects` and `~/Notes/<Vault>`. Those folders are TCC-protected (§4.2). Seatbelt rules and VM
   mounts behave predictably elsewhere. Obsidian doesn't care where the vault lives: move it with
@@ -587,11 +587,11 @@ After a session: `pibox review` (§7.3).
 
 ### 7.2 Tasks, project rules and reports outside the repository
 
-Every project has a folder in `folders.notes` (default `~/.projects_workspace`): its path under
+Every project has a folder in `folders.notes` (default `~/mlhs_workspace`): its path under
 `folders.projects`, at the root of its git repository, so `~/Projects/api` (or Pi started in
-`~/Projects/api/module`) → `~/.projects_workspace/api`. Pi started in `~/Projects` itself gets
-`~/.projects_workspace/Projects`, in the vault `~/.projects_workspace/.vault/<path under it>`.
-Before, the path was the one under your home folder (`~/.projects_workspace/Projects/api`):
+`~/Projects/api/module`) → `~/mlhs_workspace/api`. Pi started in `~/Projects` itself gets
+`~/mlhs_workspace/Projects`, in the vault `~/mlhs_workspace/.vault/<path under it>`.
+Before, the path was the one under your home folder (`~/mlhs_workspace/Projects/api`):
 `pibox init` moves such folders one level up while the VM is stopped, and until then they are
 used where they are. `pibox run` creates it and tells Pi
 (`PI_PROJECT_NOTES`). Notes, plans and reports go there: the repository gets only code, tests and
@@ -601,18 +601,23 @@ Its root holds what you write and read; the harness keeps its own files in `.con
 ([sandbox/extensions/lib/layout.ts](../sandbox/extensions/lib/layout.ts)):
 
 ```
-~/.projects_workspace/api/
+~/mlhs_workspace/api/
 ├── current-task.md        you: the current task
-├── inbox/                 you, for the agent: logs, dumps, exports the task names
+├── inbox/                 you, for the agent: logs, dumps, query results of the current task
+├── sources/               you, for the agent: what outlives tasks (exports, schema dumps)
 ├── tasks/<task id>/       one folder per task: its reports (<date>_<time>_<2-3 words>_<kind>.md),
-│                          and task.md, its text, once a new task replaced it
+│                          and task.md, its text, once a new task replaced it; inbox/ and
+│                          inbox.md (name, size, SHA-256 of each file) once a new task started
 └── .context/              the harness: AGENTS.md (the project's rules), memory.md and memory/,
                            progress.md, prompt.txt, scratch/ (the agent's working notes),
                            archive/ (earlier tasks' progress, the prompts), state/
 ```
 
 A task's id is when `pibox task new` (or `/task new`) created it; the tasks before the first one
-share `tasks/initial/`. A folder of the earlier layout (`AGENTS.md`, `memory.md`, `history/`,
+share `tasks/initial/`. `inbox/` belongs to the task: a new task moves its files into the old task's
+folder (`tasks/<id>/inbox/`, listed in `tasks/<id>/inbox.md`), so each task starts with an empty one
+and nothing needs clearing by hand. Nothing is deleted: the files stay in the old task's folder
+until you remove them. Put what several tasks need into `sources/`. A folder of the earlier layout (`AGENTS.md`, `memory.md`, `history/`,
 `.memory/` in the root, the reports in `designs/`, `reviews/`, …) is moved into this one by
 `pibox run`, `pibox task` and `pibox shell` for their project, and by `pibox init` for every
 project while the VM is stopped: the reports go into the folder of the task that ran at the time
@@ -1486,7 +1491,7 @@ a request gets; a request outside both gets none. The commands read the pages th
 | `up` | Start the VM (restarted when `pibox setup` changed its settings), install sysbox if needed (mode `sysbox`), build the images, start bridge, proxy and the agent's Docker engine, always as new containers (they mount files `init`/`setup` replace) (§6.7) |
 | `run [args]` | Pi in a fresh container, in the current folder; `args` go to Pi (§7.1) |
 | `memory import <project>… [--at folder] [--as name] [--force]` | In a project that includes another one: its memory, rules and tasks become this project's topics `.context/memory/<name>*.md` and `tasks/<name>/`, with a line in this project's rules; several projects of one service are merged; copied, never moved (§7.2) |
-| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` files the current task into `tasks/<id>/` and its progress into `.context/archive/`, the memory stays (§7.2); in Pi: `/task new` |
+| `task [new\|edit [rules\|memory]]` | The project's task, rules and memory in its notes folder, outside the repository; `new` files the current task and the files of `inbox/` into `tasks/<id>/` and its progress into `.context/archive/`, the memory stays (§7.2); in Pi: `/task new` |
 | `approve` | The approval console of the proxy; detach with Ctrl-P Ctrl-Q (§7.1) |
 | `log` | Follow the web journal |
 | `shell [args]` | A bash shell in the agent's container without Pi, in the current folder: try what the agent could do |

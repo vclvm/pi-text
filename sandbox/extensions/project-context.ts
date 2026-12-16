@@ -238,7 +238,8 @@ export default function (pi: ExtensionAPI) {
       try { template = readFileSync(join(TEMPLATES, "current-task.md"), "utf8"); } catch { /* no template: no task file */ }
       const done = newTask(NOTES, template);
       if (!done) return say("a memory update still holds the lock, try /task new again in a moment", "warning");
-      const archived = done.archived ? `archived: ${done.archived}` : "there was no current task";
+      const archived = (done.archived ? `archived: ${done.archived}` : "there was no current task") +
+        (done.inbox.length ? `; inbox/ (${done.inbox.length} file${done.inbox.length === 1 ? "" : "s"}) moved to the old task's folder` : "");
       const next = template !== null ? `new task: ${taskPath(NOTES)} (pibox task edit)`
         : "no current task now: your messages are the task";
       const told = `${archived}; ${next}`;
