@@ -53,16 +53,33 @@ def test_bad_config_is_explained(tmp_path):
         load(f, env={})
 
 
-def test_proxy_with_direct_hosts(tmp_path):
+def test_internal_hosts_go_directly_the_rest_through_the_proxy():
+    from mlhs.network import ProxyTransport, Route
+    table = {"jira.corp": ["10.20.0.5"], "pypi.org": ["151.101.0.223"], "vpn.corp": ["100.64.1.2"],
+             "mixed.example": ["151.101.0.1", "192.168.1.9"]}
+    route = Route(no_proxy=["special.example"], resolver=lambda h: table.get(h, []))
+    assert route.direct("jira.corp") and route.direct("vpn.corp") and route.direct("mixed.example")
+    assert not route.direct("pypi.org")
+    assert not route.direct("unknown.example")                     # the Mac can't resolve it: the proxy can
+    assert route.direct("intranet") and route.direct("localhost") and route.direct("10.1.2.3")
+    assert route.direct("api.special.example") and not route.direct("8.8.8.8")
+    seen = []
+    transport = ProxyTransport("http://127.0.0.1:3128", True, route)
+    transport.plain = httpx.MockTransport(lambda r: seen.append(("direct", r.url.host)) or httpx.Response(200))
+    transport.proxied = httpx.MockTransport(lambda r: seen.append(("proxy", r.url.host)) or httpx.Response(200))
+    client = httpx.Client(transport=transport)
+    client.get("https://jira.corp/x")
+    client.get("https://pypi.org/simple")
+    assert seen == [("direct", "jira.corp"), ("proxy", "pypi.org")]
+
+
+def test_proxy_options(tmp_path):
     f = tmp_path / "c.yaml"
-    f.write_text("network: {proxy: 'http://127.0.0.1:3128', no_proxy: [corp, .internal.example], ca_certs: 'off'}\n")
-    opts = client_options(load(f, env={}))
+    f.write_text("network: {proxy: 'http://127.0.0.1:3128', ca_certs: 'off'}\n")
+    opts = client_options(load(f, env={}), sync=True)
     assert opts["trust_env"] is False and opts["verify"] is True
-    assert set(opts["mounts"]) == {"all://", "all://corp", "all://*.corp", "all://internal.example",
-                                   "all://*.internal.example"}
-    client = httpx.AsyncClient(**opts)
-    assert client._transport_for_url(httpx.URL("https://jira.corp/x")) is opts["mounts"]["all://*.corp"]
-    assert client._transport_for_url(httpx.URL("https://pypi.org/")) is opts["mounts"]["all://"]
+    from mlhs.network import ProxyTransport
+    assert isinstance(opts["transport"], ProxyTransport)
 
 
 def test_missing_ca_file_is_explained(tmp_path):

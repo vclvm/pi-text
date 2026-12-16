@@ -36,16 +36,22 @@ mlhs config show                   # router, models, Jira, Confluence, proxy, to
 system-wide, and follows your pip configuration (company index, proxy). Run it again after
 `git pull`. If `~/.local/bin` isn't in your PATH it says what to add.
 
-`mlhs init` asks for everything mlhs needs, in this order: the proxy, the hosts reached directly
-and the certificates; the router's URL and key (tried at once: it lists the router's models); the
-models to use with their context window and reply size, and the default one; the projects and
-notes folders; Jira's and Confluence's URL and token (each tried: it says who you are logged in as,
-or what failed: a refused token, a redirect to a login page, no connection); the web tools. Each
-question shows the current value: Enter keeps it, an answer replaces it, `-` clears it; tokens are
-typed hidden and shown masked. When a check fails you can type the values again or keep them.
-Run it again to change anything: the same questions, with the file's values. What it doesn't ask
-(`bridge`, `focus`, the web's hosts, `sandbox_reads`) stays as it is in the file; edit those by
-hand if you need them (§2). `--no-check` skips the tries.
+`mlhs init` asks for everything mlhs needs, in this order: the proxy for what goes outside the
+company network; your company's CA certificates (a `.crt`/`.pem` file or a folder of them, tried at
+once: it says how many it loaded); the router's URL and key (tried at once: it lists the router's
+models); the models to use with their context window and reply size, and the default one; the
+projects and notes folders; Jira's and Confluence's URL and token (each tried: it says who you are
+logged in as, or what failed: a refused token, a redirect to a login page, no connection); the web
+tools. Each question shows the current value under it (`now:`) and takes the answer on the next
+line: Enter keeps it, an answer replaces it, `-` clears it; tokens are typed hidden and shown
+masked. When a check fails you can type the values again or keep them. Run it again to change
+anything: the same questions, with the file's values. What it doesn't ask (`bridge`, `focus`, the
+web's hosts, `network.no_proxy`, `sandbox_reads`) stays as it is in the file (§2). `--no-check`
+skips the tries.
+
+Stopped midway (Ctrl+C, a closed terminal), it continues where it stopped: each answer goes at once
+into `~/.mlhs/config.yaml.draft` (0600: it may hold tokens), the next `mlhs init` offers to replay
+them and asks only the rest; nothing is written to the config until the last answer.
 
 Then, in a project:
 
@@ -95,9 +101,9 @@ mlhs refuses it otherwise (`chmod 600`). `mlhs config path` prints where it is.
 | `focus.checkpoint` | `8` | calls without new evidence before a checkpoint; twice that asks you |
 | `focus.verify` | `true` | check what a case's report cites before the run ends |
 | `focus.critic` | `true` | then a fresh-context critic of the report |
-| `network.proxy` | | a proxy for everything mlhs sends; empty: `HTTPS_PROXY`, or direct |
-| `network.no_proxy` | `[]` | reached directly (and never by the web tools: they are internal) |
-| `network.ca_certs` | | empty: the system's certificates (the Keychain, with your company's CA); a PEM file; `off` |
+| `network.proxy` | | a proxy for what goes outside: a host that resolves to an internal address (LAN, VPN, localhost) or has no domain is reached directly, any other (and one the Mac can't resolve) through it; empty: `HTTPS_PROXY`, or direct |
+| `network.no_proxy` | `[]` | hosts reached directly anyway (subdomains included); never fetched by the web tools |
+| `network.ca_certs` | | empty: the system's certificates (the Keychain); your company's CA as a `.crt`/`.pem`/`.cer` file (PEM or DER, one or many certificates) or a folder of them, plus the public CAs; `off`: only the public CAs |
 
 The environment wins over the file for `MLHS_MODEL_URL`, `MLHS_MODEL`, `MLHS_MODEL_KEY`,
 `MLHS_JIRA_URL`, `MLHS_JIRA_TOKEN`, `MLHS_CONFLUENCE_URL`, `MLHS_CONFLUENCE_TOKEN` (meant for CI).
@@ -276,7 +282,7 @@ query and an approved URL leave the company: read them before approving.
 | `mlhs: … holds tokens but others can read it` | `chmod 600 ~/.mlhs/config.yaml` |
 | `… is not under the projects folder` | start it in a project below `workspace.projects`, or `--notes <folder>` |
 | `model error … Upstream connection error` | the router isn't reachable: `network.proxy`, `HTTPS_PROXY`, VPN; `~/.mlhs/logs/trace.log` |
-| `CERTIFICATE_VERIFY_FAILED` | your company's CA isn't in the Keychain, or isn't trusted: `network.ca_certs: /path/ca.pem` |
+| `CERTIFICATE_VERIFY_FAILED` | your company's CA isn't trusted: `mlhs init`, then its `.crt` file (or the folder with them) at the certificates question |
 | `Jira is unreachable: its name … doesn't resolve` | VPN; the agent is told not to look for other ways |
 | `web_fetch`: `… doesn't resolve` | behind a proxy the Mac may not resolve public names itself; then every page fails: tell the maintainer (a setting to trust the proxy's resolution is the fix) |
 | `Seatbelt is available but not tested here yet` | `mlhs sandbox test`; `sandbox: off` stops the note |

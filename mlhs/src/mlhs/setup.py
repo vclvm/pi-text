@@ -1,14 +1,20 @@
 """`mlhs init`: the configuration by questions, never by editing the file.
 
 Each question shows the current value (from ~/.mlhs/config.yaml, or the default): Enter keeps it,
-an answer replaces it, "-" clears it. Tokens are typed hidden, and shown masked. The router, Jira
-and Confluence are tried as soon as they are given; when one fails, its values can be typed again
-or kept as they are. Run again, it goes the same way with the values of the file; what it doesn't
-ask (MODEL_PARAMS, focus, the web's hosts, sandbox_reads) stays as it is in the file.
+an answer replaces it, "-" clears it. Tokens are typed hidden, and shown masked. The certificates,
+the router, Jira and Confluence are tried as soon as they are given; when one fails, its values can
+be typed again or kept as they are. Run again, it goes the same way with the values of the file;
+what it doesn't ask (MODEL_PARAMS, focus, the web's hosts, no_proxy, sandbox_reads) stays as it is.
+
+Stopped midway (Ctrl+C, a closed terminal), it continues where it stopped: every answer goes at
+once into a draft next to the config (config.yaml.draft, 0600: it may hold tokens), and the next
+`mlhs init` offers to replay those answers and ask only the rest. The draft goes once the config
+is written.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Callable
@@ -16,7 +22,7 @@ from typing import Callable
 import httpx
 
 from .config import ConfigError, from_data, read_data, render
-from .network import client_options
+from .network import client_options, describe_ca
 
 Ask = Callable[[str, str, bool], str]          # (question, the current value shown, secret) -> the answer
 Say = Callable[[str], None]
@@ -36,36 +42,82 @@ def _shown(value, secret: bool = False) -> str:
     return (_mask(value) if secret else value) or "none"
 
 
-class Questions:
-    def __init__(self, ask: Ask, say: Say):
-        self.ask, self.say = ask, say
+class Draft:
+    """The answers given so far, kept as they are typed (so a stopped `mlhs init` can go on)."""
 
-    def text(self, question: str, current, secret: bool = False) -> str:
-        answer = self.ask(question, _shown(current, secret), secret).strip()
+    def __init__(self, config: Path):
+        self.path = config.with_name(config.name + ".draft")
+        self.answers: dict[str, str] = {}
+
+    def load(self) -> dict[str, str]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in (data.get("answers") or {}).items()}
+
+    def record(self, key: str, answer: str) -> None:
+        self.answers[key] = answer
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.path.parent, 0o700)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"answers": self.answers}, f)
+        os.replace(tmp, self.path)
+
+    def remove(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class Questions:
+    """Each question has a key; an answer given before (replayed from the draft) isn't asked again."""
+
+    def __init__(self, ask: Ask, say: Say, draft: Draft, replay: dict[str, str] | None = None):
+        self.ask, self.say, self.draft = ask, say, draft
+        self.replay = dict(replay or {})
+
+    def _answer(self, key: str, question: str, shown: str, secret: bool) -> str:
+        if key in self.replay:
+            answer = self.replay.pop(key)
+        else:
+            answer = self.ask(question, shown, secret)
+        self.draft.record(key, answer)
+        return answer
+
+    def text(self, key: str, question: str, current, secret: bool = False) -> str:
+        answer = self._answer(key, question, _shown(current, secret), secret).strip()
         if answer == CLEAR:
             return ""
         return answer or ("" if current is None else str(current))
 
-    def items(self, question: str, current: list) -> list[str]:
-        answer = self.ask(question, _shown(current), False).strip()
+    def items(self, key: str, question: str, current: list) -> list[str]:
+        answer = self._answer(key, question, _shown(current), False).strip()
         if answer == CLEAR:
             return []
         if not answer:
             return list(current or [])
         return [a.strip() for a in answer.split(",") if a.strip()]
 
-    def number(self, question: str, current: int) -> int:
+    def number(self, key: str, question: str, current: int) -> int:
+        n = 0
         while True:
-            answer = self.ask(question, str(current), False).strip()
+            answer = self._answer(f"{key}#{n}", question, str(current), False).strip()
+            n += 1
             if not answer:
                 return current
             if answer.isdigit() and int(answer) > 0:
                 return int(answer)
             self.say("  a whole number above 0, please")
 
-    def yes(self, question: str, current: bool) -> bool:
+    def yes(self, key: str, question: str, current: bool) -> bool:
+        n = 0
         while True:
-            answer = self.ask(question, "yes" if current else "no", False).strip().lower()
+            answer = self._answer(f"{key}#{n}", question, "yes" if current else "no", False).strip().lower()
+            n += 1
             if not answer:
                 return current
             if answer in ("y", "yes", "д", "да"):
@@ -138,51 +190,74 @@ def run(path: Path, ask: Ask, say: Say, check: bool = True,
         values.setdefault(section, {})
         if not isinstance(values[section], dict):
             raise ConfigError(f"{section} in {path} must be a map")
-    q = Questions(ask, say)
-    say(f"mlhs settings, into {path}. Enter keeps the value in brackets, a new one replaces it, '-' clears it.")
+    draft = Draft(path)
+    earlier = draft.load()
+    replay: dict[str, str] = {}
+    if earlier:
+        go_on = ask(f"An earlier `mlhs init` stopped after {len(earlier)} answer(s). Continue where it stopped?",
+                    "yes", False).strip().lower()
+        if go_on in ("", "y", "yes", "д", "да"):
+            replay = earlier
+    q = Questions(ask, say, draft, replay)
+    draft.remove()
+    say(f"mlhs settings, into {path}.\nEnter keeps the value shown as 'now', a new one replaces it, '-' clears it.")
 
     say("\nNetwork")
     net = values["network"]
-    net["proxy"] = q.text("A proxy for everything mlhs sends (e.g. http://127.0.0.1:3128)", net.get("proxy", ""))
-    net["no_proxy"] = q.items("Hosts reached directly although the proxy is set (comma separated)",
-                              net.get("no_proxy") or [])
-    net["ca_certs"] = q.text("Certificates for HTTPS: none = the system's (your company's CA in the Keychain), "
-                             "a PEM file, or 'off'", net.get("ca_certs", ""))
+    net["proxy"] = q.text("network.proxy", "A proxy for what goes outside the company network (e.g. "
+                          "http://127.0.0.1:3128); internal hosts are always reached directly", net.get("proxy", ""))
+    n = 0
+    while True:
+        net["ca_certs"] = q.text(f"network.ca_certs#{n}", "Your company's CA certificates: a .crt/.pem file or a "
+                                 "folder of them (none = the system's certificates; 'off' = only the public CAs)",
+                                 net.get("ca_certs", ""))
+        try:
+            say(f"  ok: {describe_ca(net['ca_certs'])}")
+            break
+        except ConfigError as e:
+            say(f"  failed: {e}")
+            if not q.yes(f"network.ca_certs.again#{n}", "Type it again?", True):
+                break
+        n += 1
 
     checks = Checks(values, transport) if check else None
     try:
         say("\nThe model's router (OpenAI-compatible)")
         model = values["model"]
+        n = 0
         while True:
-            model["url"] = q.text("Its URL (…/v1, or a full …/chat/completions)", model.get("url", ""))
-            model["key"] = q.text("Its API key", model.get("key", ""), secret=True)
+            model["url"] = q.text(f"model.url#{n}", "Its URL (…/v1, or a full …/chat/completions)", model.get("url", ""))
+            model["key"] = q.text(f"model.key#{n}", "Its API key", model.get("key", ""), secret=True)
             if not model["url"] or checks is None:
                 ids = []
                 break
             ok, said, ids = checks.router(model["url"], model["key"])
             say(f"  {'ok' if ok else 'failed'}: {said}")
-            if ok or not q.yes("Type them again?", True):
+            if ok or not q.yes(f"model.again#{n}", "Type them again?", True):
                 break
+            n += 1
         if ids:
             say("  its models: " + ", ".join(ids[:40]) + (f" and {len(ids) - 40} more" if len(ids) > 40 else ""))
         current = model.get("list") or []
         known = {m.get("id"): m for m in current if isinstance(m, dict)}
-        chosen = q.items("The models mlhs may use (comma separated; the first is the default)",
+        chosen = q.items("model.list", "The models mlhs may use (comma separated; the first is the default)",
                          [m.get("id") for m in current if isinstance(m, dict)] or ids[:1])
         model["list"] = []
         for mid in chosen:
             old = known.get(mid, {})
-            window = q.number(f"  {mid}: its context window in tokens", int(old.get("contextWindow") or 131072))
-            reply = q.number(f"  {mid}: the most tokens of one reply", int(old.get("maxTokens") or 32768))
+            window = q.number(f"model.{mid}.window", f"  {mid}: its context window in tokens",
+                              int(old.get("contextWindow") or 131072))
+            reply = q.number(f"model.{mid}.reply", f"  {mid}: the most tokens of one reply",
+                             int(old.get("maxTokens") or 32768))
             model["list"].append({"id": mid, "contextWindow": window, "maxTokens": reply})
         default = model.get("default") if model.get("default") in chosen else (chosen[0] if chosen else "")
-        model["default"] = q.text("The model it starts with", default) if len(chosen) > 1 else default
+        model["default"] = q.text("model.default", "The model it starts with", default) if len(chosen) > 1 else default
 
         say("\nWhere the work goes")
         ws = values["workspace"]
-        ws["projects"] = q.text("The folder of your projects (a project maps to <notes>/<its path below it>)",
-                                ws.get("projects") or "~/Projects")
-        ws["notes"] = q.text("The notes folder (tasks, reports, memory; outside the repositories)",
+        ws["projects"] = q.text("workspace.projects", "The folder of your projects (a project maps to "
+                                "<notes>/<its path below it>)", ws.get("projects") or "~/Projects")
+        ws["notes"] = q.text("workspace.notes", "The notes folder (tasks, reports, memory; outside the repositories)",
                              ws.get("notes") or "~/mlhs_workspace")
         if not os.path.isdir(os.path.expanduser(ws["projects"])):
             say(f"  note: {ws['projects']} doesn't exist (yet)")
@@ -191,25 +266,29 @@ def run(path: Path, ask: Ask, say: Say, check: bool = True,
                                      ("Confluence", "confluence", "/rest/api/user/current")):
             say(f"\n{name} (read-only; none = no {name} tools)")
             sec = values[section]
+            n = 0
             while True:
-                sec["url"] = q.text(f"{name}'s URL (e.g. https://{section}.corp)", sec.get("url", ""))
+                sec["url"] = q.text(f"{section}.url#{n}", f"{name}'s URL (e.g. https://{section}.corp)", sec.get("url", ""))
                 if not sec["url"]:
                     sec["token"] = ""
                     break
-                sec["token"] = q.text(f"A personal access token ('email:api-token' on Atlassian Cloud)",
-                                      sec.get("token", ""), secret=True)
+                sec["token"] = q.text(f"{section}.token#{n}", "A personal access token ('email:api-token' on "
+                                      "Atlassian Cloud)", sec.get("token", ""), secret=True)
                 if checks is None:
                     break
                 ok, said = checks.service(name, sec["url"], sec["token"], probe)
                 say(f"  {'ok' if ok else 'failed'}: {said}")
-                if ok or not q.yes("Type them again?", True):
+                if ok or not q.yes(f"{section}.again#{n}", "Type them again?", True):
                     break
+                n += 1
 
         say("\nThe web")
         web = values["web"]
-        web["enabled"] = q.yes("web_search and web_fetch, each request with your approval", web.get("enabled", True) is not False)
+        web["enabled"] = q.yes("web.enabled", "web_search and web_fetch, each request with your approval",
+                               web.get("enabled", True) is not False)
         if web["enabled"]:
-            web["searxng"] = q.text("A SearXNG instance for searching (none = DuckDuckGo)", web.get("searxng", ""))
+            web["searxng"] = q.text("web.searxng", "A SearXNG instance for searching (none = DuckDuckGo)",
+                                    web.get("searxng", ""))
     finally:
         if checks is not None:
             checks.close()
@@ -225,10 +304,22 @@ def run(path: Path, ask: Ask, say: Say, check: bool = True,
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(render(values))
     os.replace(tmp, path)
+    draft.remove()
     say(f"\nwrote {path} (readable only by you). `mlhs init` again changes it the same way.")
     return path
 
 
 def terminal_ask(question: str, shown: str, secret: bool) -> str:
+    """The question, the current value under it, the answer on a line of its own:
+        Its URL (…/v1, or a full …/chat/completions)
+          now: https://router.corp/v1
+          > _
+    """
+    import shutil
+    import textwrap
+
     from prompt_toolkit import prompt
-    return prompt(f"{question} [{shown}]: ", is_password=secret)
+    width = max(40, min(shutil.get_terminal_size((100, 24)).columns, 100) - 2)
+    print(textwrap.fill(question, width=width, subsequent_indent="  "))
+    print(f"  now: {shown}")
+    return prompt("  > ", is_password=secret)

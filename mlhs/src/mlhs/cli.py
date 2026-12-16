@@ -195,7 +195,8 @@ def _init(args) -> int:
         print(f"mlhs: {e}", file=sys.stderr)
         return 2
     except (KeyboardInterrupt, EOFError):
-        print("\nmlhs init: stopped, nothing written", file=sys.stderr)
+        print("\nmlhs init: stopped; the config is as it was. `mlhs init` continues from this question.",
+              file=sys.stderr)
         return 1
     return 0
 
