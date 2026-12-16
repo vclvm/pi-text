@@ -22,6 +22,8 @@ def refuse(question: str, choices: Choices) -> str:
 class Approver:
     def __init__(self, loop: asyncio.AbstractEventLoop, console: Console, session: PromptSession | None = None):
         self.loop, self.console = loop, console
+        from .theme import ensure
+        ensure(console)
         self.session = session or PromptSession()
         self.lock = asyncio.Lock()
         self.before = None          # the REPL's: make room (pause the typing line), then give it back
@@ -62,7 +64,7 @@ class Approver:
                 self._done()
 
     async def _choose(self, question: str, choices: Choices) -> str:
-        self.console.print(f"? {question}", highlight=False, markup=False, style="yellow")
+        self.console.print(f"? {question}", highlight=False, markup=False, style="warn")
         for i, (_, label) in enumerate(choices, 1):
             self.console.print(f"  {i}. {label}", highlight=False, markup=False)
         while True:

@@ -96,6 +96,7 @@ mlhs refuses it otherwise (`chmod 600`). `mlhs config path` prints where it is.
 | `web.trusted_hosts` | `[]` | fetched without asking (a name covers its subdomains) |
 | `web.deny` | `[]` | never fetched |
 | `sandbox` | `auto` | Seatbelt: `auto` once `mlhs sandbox test` passed, `on`, `off` |
+| `ui.background` | `auto` | the terminal's background, for colours that read on it: `auto` asks the terminal (OSC 11, then `COLORFGBG`; no answer: `plain`), `light`, `dark`, `plain` (no colours but bold); `MLHS_BACKGROUND` wins |
 | `sandbox_reads` | `[]` | more folders Seatbelt lets mlhs read (only if the test says something is refused) |
 | `focus.budget` | `80` | tool calls of a case before it is told to write the report |
 | `focus.checkpoint` | `8` | calls without new evidence before a checkpoint; twice that asks you |
@@ -279,6 +280,7 @@ query and an approved URL leave the company: read them before approving.
 
 | What | Why, and what to do |
 |---|---|
+| text hard to read (light theme) | `ui.background: light` in the config (or `MLHS_BACKGROUND=light`) when the terminal doesn't say its background itself |
 | `mlhs: … holds tokens but others can read it` | `chmod 600 ~/.mlhs/config.yaml` |
 | `… is not under the projects folder` | start it in a project below `workspace.projects`, or `--notes <folder>` |
 | `model error … Upstream connection error` | the router isn't reachable: `network.proxy`, `HTTPS_PROXY`, VPN; `~/.mlhs/logs/trace.log` |

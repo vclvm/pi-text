@@ -13,8 +13,9 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 class MarkdownStream:
-    def __init__(self, console: Console):
+    def __init__(self, console: Console, code_theme: str = "ansi_light"):
         self.c = console
+        self.code_theme = code_theme
         self.buffer = ""
 
     def feed(self, text: str) -> None:
@@ -31,7 +32,7 @@ class MarkdownStream:
 
     def _render(self, block: str) -> None:
         if block.strip():
-            self.c.print(Markdown(block.strip("\n"), code_theme="ansi_dark", hyperlinks=False))
+            self.c.print(Markdown(block.strip("\n"), code_theme=self.code_theme, hyperlinks=False))
             self.c.print()
 
     @staticmethod

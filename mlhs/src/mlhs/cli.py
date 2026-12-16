@@ -165,19 +165,22 @@ async def _repl(agent: Agent, cfg: Config, resume: bool = False) -> int:
     from .commands import load_commands
     from .ui.approve import Approver
     from .ui.repl import Repl
-    banner = (f"[bold]mlhs[/bold] · {agent.model_id}\n[dim]project {agent.ctx.areas.project}\n"
-              f"notes   {agent.ctx.areas.notes}\n/help for commands[/dim]")
+    banner = (f"[bold]mlhs[/bold] · {agent.model_id}\n[note]project {agent.ctx.areas.project}\n"
+              f"notes   {agent.ctx.areas.notes}\n/help for commands[/note]")
     try:
-        console = Console(highlight=False)
+        from .ui.theme import CODE, background, theme
+        bg = background(cfg.ui_background)
+        console = Console(highlight=False, theme=theme(bg))
         approver = Approver(asyncio.get_running_loop(), console)
         agent.ctx.extra["approve"] = approver
         if agent.focus is not None:
             agent.focus.ask = approver.ask
-        repl = Repl(agent, load_commands(cfg.home / "commands"), console=console, models=cfg.models)
+        repl = Repl(agent, load_commands(cfg.home / "commands"), console=console, models=cfg.models,
+                    code_theme=CODE[bg])
         listed = sessions.listing(agent.ctx.areas.notes, 1) if resume else []
         await repl.run(str(cfg.home / "history"), banner, listed[0].path if listed else None)
         if resume and not listed:
-            console.print("[dim]no earlier conversation of this project[/dim]")
+            console.print("[note]no earlier conversation of this project[/note]")
     finally:
         await _close(agent)
     return 0

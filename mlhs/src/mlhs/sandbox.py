@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "2"                       # bump when the profile changes: `mlhs sandbox test` must pass again
+VERSION = "3"                       # bump when the profile changes: `mlhs sandbox test` must pass again
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
 
@@ -47,7 +47,8 @@ def _real(path: str | Path) -> str:
 SYSTEM_READ = ("/System", "/usr", "/bin", "/sbin", "/Library/Frameworks", "/Library/Developer",
                "/Library/Preferences", "/Library/Keychains", "/Library/Security", "/Library/Apple",
                "/Applications/Xcode.app", "/opt/homebrew", "/usr/local", "/private/etc", "/private/var/db/timezone",
-               "/private/var/db/dyld", "/private/var/select", "/private/var/folders", "/private/tmp", "/dev")
+               "/private/var/db/dyld", "/private/var/db/xcode_select_link", "/private/var/select",
+               "/private/var/folders", "/private/tmp", "/dev")
 
 
 def program_paths() -> list[str]:
@@ -222,9 +223,13 @@ finally:
     try: os.remove(script)
     except OSError: pass
 try:
-    r = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30)
-    out["run git"] = "allowed" if r.returncode == 0 else "denied"
-except OSError: out["run git"] = "denied"
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+    r = subprocess.run(["git", "-C", project, "rev-parse", "--is-inside-work-tree"], capture_output=True,
+                       text=True, timeout=30, env=env)
+    said = (r.stderr.strip().splitlines() or [""])[0][:200]
+    ok = r.returncode == 0 or "not a git repository" in said
+    out["run git"] = "allowed" if ok else f"denied ({said or r.returncode})"
+except OSError as e: out["run git"] = f"denied ({e})"
 try:
     import truststore
     truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT); out["system certificates"] = "allowed"
@@ -274,9 +279,10 @@ def denials(minutes: int = 3, limit: int = 30) -> list[str]:
     """What Seatbelt refused lately (the system log): which paths to add to the profile, or to
     `sandbox_reads` in the config."""
     try:
-        r = subprocess.run(["/usr/bin/log", "show", "--last", f"{minutes}m", "--style", "compact",
-                            "--predicate", 'sender == "Sandbox" AND eventMessage CONTAINS "deny"'],
-                           capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["/usr/bin/log", "show", "--last", f"{minutes}m", "--style", "compact", "--predicate",
+                            '(sender == "Sandbox" OR subsystem == "com.apple.sandbox.reporting" OR '
+                            'eventMessage CONTAINS "Sandbox:") AND eventMessage CONTAINS "deny("'],
+                           capture_output=True, text=True, timeout=90)
     except (OSError, subprocess.TimeoutExpired):
         return []
     seen, out = set(), []

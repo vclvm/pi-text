@@ -37,6 +37,7 @@ from ..model import ModelError
 from ..workspace import inbox, layout, tasks
 from ..workspace.prompts import PromptLog
 from .markdown import MarkdownStream
+from .theme import theme
 
 BUILTIN = {
     "help": "this list",
@@ -71,11 +72,11 @@ def copy_to_clipboard(text: str) -> str:
 
 
 class Renderer:
-    """What the agent does, as it happens: the answer as Markdown, tool calls as one dim line each."""
+    """What the agent does, as it happens: the answer as Markdown, tool calls as one line each."""
 
-    def __init__(self, console: Console):
+    def __init__(self, console: Console, code_theme: str = "ansi_light"):
         self.c = console
-        self.md = MarkdownStream(console)
+        self.md = MarkdownStream(console, code_theme)
         self.thinking = False
 
     def end_text(self) -> None:
@@ -87,43 +88,43 @@ class Renderer:
             self.md.feed(data)
         elif kind == "reasoning":
             if not self.thinking and not self.md.buffer:
-                self.c.print("[dim]thinking…[/dim]")
+                self.c.print("[note]thinking…[/note]")
                 self.thinking = True
         elif kind == "tool_start":
             self.end_text()
             self.thinking = False
-            self.c.print(f"[cyan]→[/cyan] [dim]{_esc(data['summary'])}[/dim]", highlight=False)
+            self.c.print(f"[tool]→[/tool] [note]{_esc(data['summary'])}[/note]", highlight=False)
         elif kind == "tool_end":
             result = data["result"]
             first = (result.splitlines() or [""])[0]
             if result.startswith("Error:"):
-                self.c.print(f"  [red]✗ {_esc(first[:200])}[/red]", highlight=False)
+                self.c.print(f"  [err]✗ {_esc(first[:200])}[/err]", highlight=False)
             else:
                 more = result.count("\n")
-                self.c.print(f"  [dim]✓ {_esc(first[:120])}{f' (+{more} lines)' if more else ''}[/dim]",
+                self.c.print(f"  [note]✓ {_esc(first[:120])}{f' (+{more} lines)' if more else ''}[/note]",
                              highlight=False)
         elif kind == "compacting":
             self.end_text()
-            self.c.print(f"[dim]compacting: the model summarizes {data['messages']} messages…[/dim]")
+            self.c.print(f"[note]compacting: the model summarizes {data['messages']} messages…[/note]")
         elif kind == "compacted":
-            self.c.print(f"[dim]compacted: {data['messages']} messages summarized, {data['kept']} kept[/dim]")
+            self.c.print(f"[note]compacted: {data['messages']} messages summarized, {data['kept']} kept[/note]")
         elif kind == "steered":
             self.end_text()
-            self.c.print(f"[green]↳[/green] [dim]given to the agent: {_esc(data['text'][:200])}[/dim]")
+            self.c.print(f"[hint]↳[/hint] [note]given to the agent: {_esc(data['text'][:200])}[/note]")
         elif kind == "check":
             self.end_text()
             found = data["problems"]
-            self.c.print(f"[magenta]◆[/magenta] [dim]check of the report: "
-                         f"{'every citation verified' if not found else str(len(found)) + ' to fix'}[/dim]")
+            self.c.print(f"[mark]◆[/mark] [note]check of the report: "
+                         f"{'every citation verified' if not found else str(len(found)) + ' to fix'}[/note]")
         elif kind == "critic":
             if data["verdict"] == "…":
-                self.c.print("[magenta]◆[/magenta] [dim]critic: does the report answer the question?…[/dim]")
+                self.c.print("[mark]◆[/mark] [note]critic: does the report answer the question?…[/note]")
             else:
-                self.c.print(f"[magenta]◆[/magenta] [dim]critic: {_esc(data['verdict'])}"
-                             + (f" — {_esc(data['notes'][:300])}" if data["verdict"] != "answers" else "") + "[/dim]")
+                self.c.print(f"[mark]◆[/mark] [note]critic: {_esc(data['verdict'])}"
+                             + (f" — {_esc(data['notes'][:300])}" if data["verdict"] != "answers" else "") + "[/note]")
         elif kind == "focus":
             self.end_text()
-            self.c.print(f"[magenta]◆[/magenta] [dim]{_esc(data['text'])}[/dim]")
+            self.c.print(f"[mark]◆[/mark] [note]{_esc(data['text'])}[/note]")
         elif kind == "turn_end":
             self.end_text()
 
@@ -158,18 +159,21 @@ class Commands(Completer):
 class Repl:
     agent: Agent
     prompts: dict[str, Command]
-    console: Console = field(default_factory=lambda: Console(highlight=False))
+    console: Console = field(default_factory=lambda: Console(highlight=False, theme=theme("plain")))
     last: str = ""
     models: list = field(default_factory=list)       # config.ModelInfo
+    code_theme: str = "ansi_light"
 
     def __post_init__(self):
+        from .theme import ensure
+        ensure(self.console)
         self.session: PromptSession | None = None       # set by run(): typing while the agent works
         self.running: asyncio.Task | None = None
         self.typing: asyncio.Task | None = None
         self.follow: list[str] = []
         self.notes = self.agent.ctx.areas.notes
         self.log = PromptLog(self.notes)
-        self.render = Renderer(self.console)
+        self.render = Renderer(self.console, self.code_theme)
         self.listed: list[sessions.Listed] = []
         if self.agent.session is None:
             self.agent.session = sessions.Session(self.notes, self.agent.model_id)
@@ -205,7 +209,7 @@ class Repl:
             elif text == "/case":
                 self.show_case()
             elif COMMAND.match(text):
-                self.say("commands wait for the end of the run: +/command queues one", "yellow")
+                self.say("commands wait for the end of the run: +/command queues one", "warn")
             elif run.done():                    # it finished meanwhile: the next message
                 self.follow.append(text)
             else:
@@ -242,7 +246,7 @@ class Repl:
             self.agent.thinking = "" if level == "default" else level
             self.say(f"thinking: {self.agent.thinking or 'the config default'}")
         else:
-            self.say(f"usage: /thinking {'|'.join(THINKING)}", "yellow")
+            self.say(f"usage: /thinking {'|'.join(THINKING)}", "warn")
 
     def new_conversation(self) -> None:
         self.agent.reset([], sessions.Session(self.notes, self.agent.model_id))
@@ -260,12 +264,12 @@ class Repl:
                                markup=False, highlight=False)
             return
         if not arg.isdigit() or not (self.listed or sessions.listing(self.notes)):
-            self.say("usage: /resume, then /resume <n>", "yellow")
+            self.say("usage: /resume, then /resume <n>", "warn")
             return
         listed = self.listed or sessions.listing(self.notes)
         n = int(arg)
         if not 1 <= n <= len(listed):
-            self.say(f"no conversation {n}: /resume lists them", "yellow")
+            self.say(f"no conversation {n}: /resume lists them", "warn")
             return
         self.continue_from(listed[n - 1].path)
 
@@ -295,9 +299,9 @@ class Repl:
                 self.agent.switch(m.id, m.max_tokens, m.context_window)
                 self.say(f"model: {m.id}")
                 return
-        self.say(f"no model {arg} in model.list of the config (/model lists them)", "yellow")
+        self.say(f"no model {arg} in model.list of the config (/model lists them)", "warn")
 
-    def say(self, text: str, style: str = "dim") -> None:
+    def say(self, text: str, style: str = "note") -> None:
         self.console.print(f"[{style}]{_esc(text)}[/{style}]")
 
     def help(self) -> None:
@@ -350,12 +354,12 @@ class Repl:
         elif words[1:]:
             what = "?"
         if what not in ("new", "clear"):
-            self.say("usage: /task [status|new [--keep file…]]", "yellow")
+            self.say("usage: /task [status|new [--keep file…]]", "warn")
             return
         old = self.agent.focus.case if self.agent.focus else None
         done = tasks.new_task(self.notes, template("current-task.md"), keep=keep)
         if done is None:
-            self.say("a memory update holds the lock; try /task new again in a moment", "yellow")
+            self.say("a memory update holds the lock; try /task new again in a moment", "warn")
             return
         self.new_conversation()
         self.agent.ctx.task_dir = os.path.relpath(layout.task_dir(self.notes, done["id"]), self.notes)
@@ -387,10 +391,10 @@ class Repl:
                 self.last = answer
         except asyncio.CancelledError:
             self.render.end_text()
-            self.say("stopped", "yellow")
+            self.say("stopped", "warn")
         except ModelError as e:
             self.render.end_text()
-            self.say(f"model error{f' {e.status}' if e.status else ''}: {e}", "red")
+            self.say(f"model error{f' {e.status}' if e.status else ''}: {e}", "err")
         finally:
             try:
                 loop.remove_signal_handler(signal.SIGINT)
@@ -403,7 +407,7 @@ class Repl:
                 if finished:
                     self.follow[:0] = list(self.agent.steering)      # it goes next
                 else:
-                    self.say(f"{len(self.agent.steering)} hint(s) not given: the run stopped", "yellow")
+                    self.say(f"{len(self.agent.steering)} hint(s) not given: the run stopped", "warn")
                 self.agent.steering.clear()
         u = self.agent.usage
         self.say(f"context {u.last_prompt:,} tokens · total in {u.prompt:,} out {u.completion:,}")
@@ -421,11 +425,11 @@ class Repl:
                                markup=False, highlight=False)
             return
         if words[0] != "clean" or len(words) < 2:
-            self.say("usage: /inbox, /inbox clean <task id>|older <days>|all", "yellow")
+            self.say("usage: /inbox, /inbox clean <task id>|older <days>|all", "warn")
             return
         chosen = inbox.select(items, words[1])
         if isinstance(chosen, str):
-            self.say(chosen, "yellow")
+            self.say(chosen, "warn")
             return
         if not chosen:
             self.say("nothing to delete")
@@ -446,7 +450,7 @@ class Repl:
             if not await self.agent.compact(self.render, force=True, instructions=instructions.strip()):
                 self.say("nothing to compact yet")
         except ModelError as e:
-            self.say(f"model error: {e}", "red")
+            self.say(f"model error: {e}", "err")
 
     async def handle(self, text: str) -> bool:
         """False: quit."""
@@ -484,7 +488,7 @@ class Repl:
             command = self.prompts[name]
             await self.turn(command.expand(arg), "case_open" if command.case else None)
         else:
-            self.say(f"unknown command /{name} (/help)", "red")
+            self.say(f"unknown command /{name} (/help)", "err")
         return True
 
     async def run(self, history_file: str, banner: str, resume: str | None = None) -> None:
