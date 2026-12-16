@@ -115,8 +115,16 @@ The environment wins over the file for `MLHS_MODEL_URL`, `MLHS_MODEL`, `MLHS_MOD
 `mlhs` in a project starts the interactive mode; `mlhs -c` continues the project's last
 conversation; `mlhs ask "…"` answers one question (`mlhs ask "/investigate …"` runs a command).
 
-The input line: Enter sends, Esc then Enter starts a new line, Tab completes commands, Ctrl+C stops
-the agent, Ctrl+D quits. There is no full-screen UI: the terminal's own selection, copy and
+The input line: Enter sends, Esc then Enter starts a new line, Tab completes commands.
+
+| Key | While the agent works | At the prompt |
+|---|---|---|
+| Ctrl+C | stops it | clears what is typed; on an empty line quits, saving the project memory first; again while it saves: quits without it |
+| Ctrl+D, `/quit` | | quits, saving the project memory first |
+
+Saving the memory on the way out distills the current task's case as far as it has got, and finished
+tasks' cases not saved yet; an unchanged case costs no request (the case keeps a fingerprint of what
+went in). Skipped with Ctrl+C, it is offered at the next start (`/memory distill`). There is no full-screen UI: the terminal's own selection, copy and
 scrollback work. Answers are rendered as Markdown block by block. The line under the input shows the
 model, how full its context is, the task and the conversation's length. mlhs uses only your
 terminal's own colours: no grey, no dim, no backgrounds; what stands out is bold or underlined, so it
@@ -136,7 +144,7 @@ next (`+/case`, `+now write the report`); `/case` shows the case at once.
 | `/resume [n]` | the project's conversations, newest first; `n` continues one |
 | `/model [id]`, `/thinking [low\|medium\|high\|max\|default]` | the model; how much it thinks (`reasoning_effort`) |
 | `/compact [what to keep]` | summarize the conversation now (it happens by itself near 80% of the context) |
-| `/new`, `/copy`, `/help`, `/quit` | a new conversation; the last answer to the clipboard; the list; quit |
+| `/new`, `/copy`, `/help`, `/quit` | a new conversation; the last answer to the clipboard; the commands and keys; quit, saving the memory first |
 
 Your own commands: Markdown files in `~/.mlhs/commands/`, the format of
 `src/mlhs/prompts/commands/` (front matter `description`, `argument-hint`, `case: required`;

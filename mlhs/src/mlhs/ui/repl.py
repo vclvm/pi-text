@@ -1,8 +1,10 @@
 """The interactive mode: a plain line-based REPL. No full-screen UI, no mouse capture: the terminal's
 own selection, copy and scrollback keep working.
 
-Enter sends, Esc then Enter (or Alt+Enter) starts a new line, Tab completes commands. Ctrl+C stops
-the model's turn; at the prompt, Ctrl+C clears the line and Ctrl+D quits.
+Enter sends, Esc then Enter (or Alt+Enter) starts a new line, Tab completes commands.
+Ctrl+C: while the agent works, stops it; at the prompt, clears what is typed, or on an empty line
+quits; quitting (also /quit, Ctrl+D) first saves the project memory (the current task's case, and
+finished ones not saved yet), and a Ctrl+C during that quits at once without it.
 
 While the agent works, the prompt stays (» instead of ›): a line typed there reaches the agent
 after its current step (a hint: "not there, look at payment-service"); a line starting with + waits
@@ -51,7 +53,7 @@ BUILTIN = {
     "case": "the current task's case file: question, hypotheses, evidence, parked questions",
     "memory": "status | distill: put finished tasks' findings into the project memory now",
     "copy": "copy the last answer to the clipboard",
-    "quit": "quit (also Ctrl+D)",
+    "quit": "quit, saving the project memory first (also Ctrl+D, or Ctrl+C on an empty line)",
 }
 TASK_ARGS = ("status", "new", "new --keep ")
 MEMORY_ARGS = ("status", "distill")
@@ -170,6 +172,7 @@ class Repl:
         self.running: asyncio.Task | None = None
         self.typing: asyncio.Task | None = None
         self.follow: list[str] = []
+        self.saving: asyncio.Task | None = None
         self.notes = self.agent.ctx.areas.notes
         self.log = PromptLog(self.notes)
         self.render = Renderer(self.console)
@@ -308,8 +311,15 @@ class Repl:
         width = max(len(r[0]) for r in rows) + 2
         lines = [f"  /{name:<{width}}{desc}" for name, desc in rows]
         self.console.print("Commands:\n" + "\n".join(lines) +
-                           "\nEsc, Enter: new line.  Tab: complete.  Ctrl+C: stop the model's turn.",
-                           markup=False)
+                           "\n\nKeys:\n"
+                           "  Enter            send; while the agent works: a hint for its next step (+text: after it)\n"
+                           "  Esc, Enter       a new line\n"
+                           "  Tab              complete a command\n"
+                           "  Ctrl+C           while the agent works: stop it\n"
+                           "                   at the prompt: clear the line; on an empty line: quit, saving the\n"
+                           "                   project memory first; again while it saves: quit without it\n"
+                           "  Ctrl+D, /quit    quit, saving the project memory first",
+                           markup=False, highlight=False)
 
     async def distill(self, cases: list) -> None:
         for c in cases:
@@ -444,6 +454,38 @@ class Repl:
             return
         self.say(f"deleted, {inbox.human(inbox.delete(chosen))} freed")
 
+    def to_save(self) -> list:
+        """Cases whose findings aren't in the memory yet: finished tasks', and the current one's so far."""
+        cases = memory.pending(self.notes)
+        current = self.agent.focus.case if self.agent.focus is not None else None
+        if current is not None and current.opened and (current.evidence or current.hypotheses) \
+                and not current.up_to_date():
+            cases.append(current)
+        return cases
+
+    async def leave(self) -> None:
+        """Quitting: the project memory first; Ctrl+C meanwhile quits without it."""
+        cases = self.to_save()
+        if not cases:
+            return
+        self.say("saving the project memory before quitting… (Ctrl+C: quit without it)")
+        loop = asyncio.get_running_loop()
+        self.saving = asyncio.ensure_future(self.distill(cases))
+        try:
+            loop.add_signal_handler(signal.SIGINT, self.saving.cancel)
+        except (NotImplementedError, RuntimeError):
+            pass
+        try:
+            await self.saving
+        except asyncio.CancelledError:
+            self.say("quitting without saving the memory: the next start offers it (/memory distill)", "warn")
+        finally:
+            try:
+                loop.remove_signal_handler(signal.SIGINT)
+            except (NotImplementedError, RuntimeError):
+                pass
+            self.saving = None
+
     async def compact(self, instructions: str = "") -> None:
         try:
             if not await self.agent.compact(self.render, force=True, instructions=instructions.strip()):
@@ -498,6 +540,14 @@ class Repl:
         def _(event):
             event.current_buffer.insert_text("\n")
 
+        @keys.add("c-c")
+        def _(event):
+            # Typed text: cleared. An empty line: quit (or, while the agent works, stop it)
+            if event.current_buffer.text:
+                event.current_buffer.reset()
+            else:
+                event.app.exit(exception=KeyboardInterrupt())
+
         session = self.session = PromptSession(history=FileHistory(history_file), key_bindings=keys,
                                                completer=Commands(self.prompts, [m.id for m in self.models]),
                                                complete_while_typing=False, bottom_toolbar=self.toolbar,
@@ -522,9 +572,9 @@ class Repl:
                 else:
                     try:
                         line = await session.prompt_async("› ")
-                    except KeyboardInterrupt:
-                        continue
-                    except EOFError:
+                    except (KeyboardInterrupt, EOFError):
+                        await self.leave()
                         return
                 if line.strip() and not await self.handle(line.strip()):
+                    await self.leave()
                     return

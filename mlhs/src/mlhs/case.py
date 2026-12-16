@@ -57,7 +57,7 @@ class Case:
     extra_budget: int = 0
     budget_asked: int = 0        # the limit at which the user was last asked about the budget
     opened: str = ""
-    distilled: str = ""          # when its findings went into the project's memory
+    distilled: str = ""          # the fingerprint of what went into the project's memory last (signature())
     read: list[str] = field(default_factory=list)       # Jira keys the case's tools read or listed
     critic: list[dict] = field(default_factory=list)    # the critic's verdicts: {"at", "verdict", "notes"}
 
@@ -171,6 +171,20 @@ class Case:
             out += ["", f"**Critic ({last['at'][:16]}):** {last['verdict']}", "", last.get("notes", "")]
         out += ["", f"_{self.calls} tool calls, {self.checkpoints} checkpoint(s)._", ""]
         return "\n".join(out)
+
+    def signature(self) -> str:
+        """A fingerprint of what the memory gets from this case: unchanged, nothing to distill again."""
+        import hashlib
+        return hashlib.sha256(self.digest().encode()).hexdigest()
+
+    def up_to_date(self) -> bool:
+        """Its findings are in the memory as they are now. (A date instead of a fingerprint: distilled
+        by an earlier version, when the task ended; taken as up to date.)"""
+        if not self.distilled:
+            return False
+        if len(self.distilled) != 64:
+            return True
+        return self.distilled == self.signature()
 
     def digest(self) -> str:
         """What the memory gets from the case: the established, the rejected, the open."""

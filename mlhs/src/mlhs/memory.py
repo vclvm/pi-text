@@ -7,8 +7,9 @@ Writing: mlhs doesn't summarize whole sessions. It distills the case file of a t
 ends (/task new): what was established with its sources, what was rejected and why, what stays
 open. One request; the answer replaces memory.md and topic files (versions kept, state.json's
 memorySha updated: a tool that compares it can tell this write from a hand edit). A distill that fails
-stays pending (the case keeps no `distilled` date) and is tried again at the next start or by
-/memory distill.
+stays pending and is tried again at the next start or by /memory distill. The current task's case is
+distilled too when mlhs quits, as far as it has got; the case keeps a fingerprint of what went in,
+so an unchanged case costs no request.
 """
 
 from __future__ import annotations
@@ -179,11 +180,11 @@ def apply(notes: str, update: dict) -> list[str]:
 
 
 async def distill(notes: str, case: Case, ask: Ask, limit: int = MEMORY_CHARS) -> str:
-    """Put a finished case's findings into the memory. Returns what happened, in a line."""
-    if not case.opened or case.distilled:
+    """Put a case's findings into the memory. Returns what happened, in a line ("" = nothing to do)."""
+    if not case.opened or case.up_to_date():
         return ""
     if not case.evidence and not case.hypotheses:
-        case.distilled = dt.datetime.now().isoformat(timespec="seconds")
+        case.distilled = case.signature()
         case.save(notes)
         return ""
     reply = await ask(_request(notes, case, limit), 8192)
@@ -194,7 +195,7 @@ async def distill(notes: str, case: Case, ask: Ask, limit: int = MEMORY_CHARS) -
         if not held:
             return "project memory: another update holds the lock; /memory distill tries again"
         changed = apply(notes, update)
-    case.distilled = dt.datetime.now().isoformat(timespec="seconds")
+    case.distilled = case.signature()
     case.save(notes)
     if not changed:
         return f"project memory: nothing new from task {case.task}"
@@ -214,6 +215,6 @@ def pending(notes: str) -> list[Case]:
         task = name[:-5]
         if name.endswith(".json") and task != current:
             c = Case.load(notes, task)
-            if c.opened and not c.distilled:
+            if c.opened and not c.up_to_date():
                 out.append(c)
     return out
