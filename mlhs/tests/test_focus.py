@@ -187,7 +187,11 @@ def test_task_new_in_the_repl_archives_inbox_records_queries_and_distills(tmp_pa
         return "<memory>\n## Project\ntimeout 30 (src/App.java:1)\n</memory>"
     agent.ask = ask
     repl = Repl(agent, load_commands(), console=Console(record=True, width=200))
-    asyncio.run(repl.handle("/task new"))
+    async def go():
+        await repl.handle("/task new")
+        assert repl.background is not None and not repl.background.done()      # the prompt is back at once
+        await repl.background
+    asyncio.run(go())
     out = repl.console.export_text()
     assert "inbox/ (1 files) moved" in out and "updated from task initial" in out
     listing = open(os.path.join(notes, "tasks/initial/inbox.md")).read()

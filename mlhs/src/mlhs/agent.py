@@ -118,7 +118,8 @@ class Agent:
         return {"reasoning_effort": self.thinking} if self.thinking else {}
 
     async def ask(self, messages: list[dict], max_tokens: int) -> str:
-        """One request without tools (the summary of a compaction)."""
+        """One request without tools (a compaction's summary, the memory, the critic), with the same
+        thinking as the agent's own work: what it writes is what later work rests on."""
         text = []
         async for kind, value in self.model.stream(messages, [], self.model_id, max_tokens, extra=self._extra()):
             if kind == "text":

@@ -22,6 +22,10 @@ def test_thinking_shows_how_long_how_much_and_its_last_words():
     line, tail = r.status()
     assert line.startswith("thinking 2m15s, ") and "characters" in line
     assert tail.endswith("dropped when the second attempt starts.")
+    from mlhs.ui.repl import thought_lines
+    long = " ".join(f"word{i}" for i in range(400))
+    shown = thought_lines(long)
+    assert len(shown) == 3 and shown[0].startswith("  …") and shown[-1].rstrip().endswith("word399")
     r.last_event -= 40
     assert "nothing from the model for 40s" in r.status()[0]
     r("tool_start", {"name": "read", "summary": "read src/Retry.java"})

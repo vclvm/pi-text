@@ -78,3 +78,25 @@ def test_help_describes_quitting(tmp_path):
     assert "Ctrl+D, /quit    quit, saving the project memory first" in out
     assert "on an empty line: quit" in out and "again while it saves: quit without it" in out
     asyncio.run(agent.model.close())
+
+
+def test_task_new_saves_in_the_background_and_quitting_waits_for_it(tmp_path):
+    gate = asyncio.Event()
+
+    async def slow(messages, max_tokens):
+        await gate.wait()
+        return UPDATE
+    agent, repl = make_repl(tmp_path, slow)
+
+    async def go():
+        await repl.handle("/task new")
+        await asyncio.sleep(0.05)
+        assert "saving the project memory (task initial)" in repl.toolbar()
+        leaving = asyncio.ensure_future(repl.leave())
+        await asyncio.sleep(0.05)
+        assert not leaving.done()                                # quitting waits for it
+        gate.set()
+        await asyncio.wait_for(leaving, 2)
+    asyncio.run(go())
+    assert "timeout 30" in open(f"{agent.ctx.areas.notes}/.context/memory.md").read()
+    asyncio.run(agent.model.close())

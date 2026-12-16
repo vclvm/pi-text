@@ -124,7 +124,7 @@ class Renderer:
         if self.thoughts:
             text = "".join(self.thoughts)
             line = f"thinking {_duration(now - (self.thinking_since or now))}, {_size(len(text))}"
-            tail = " ".join(text[-300:].split())[-110:]
+            tail = " ".join(text[-2000:].split())
         elif self.state == "writing":
             line = f"writing, {_size(len(''.join(self.step)))}"
         else:
@@ -214,6 +214,19 @@ class Renderer:
             self.end_text()
 
 
+THOUGHT_LINES = 3
+
+
+def thought_lines(text: str, lines: int = THOUGHT_LINES) -> list[str]:
+    """The end of the model's thinking, as the last `lines` lines that fit the terminal's width."""
+    import shutil
+    import textwrap
+    width = max(30, shutil.get_terminal_size((100, 24)).columns - 4)
+    wrapped = textwrap.wrap(text, width=width) or [""]
+    shown = wrapped[-lines:]
+    return [("  …" if i == 0 and len(wrapped) > lines else "   ") + line for i, line in enumerate(shown)]
+
+
 def _duration(seconds: float) -> str:
     seconds = int(seconds)
     return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
@@ -265,6 +278,8 @@ class Repl:
         self.typing: asyncio.Task | None = None
         self.follow: list[str] = []
         self.saving: asyncio.Task | None = None
+        self.background: asyncio.Task | None = None       # a memory update running while the user goes on
+        self.saving_task, self.saving_since = "", 0.0
         self.notes = self.agent.ctx.areas.notes
         self.log = PromptLog(self.notes)
         self.render = Renderer(self.console)
@@ -291,10 +306,13 @@ class Repl:
             first = f" ▶ {now} · " + " · ".join(parts) + " "
             keys = f" Enter: a hint for its next step · +text: after the run{queued} · /thoughts · Ctrl+C: stop "
             if tail:
-                return first + "\n  …" + tail + "\n" + keys
+                return first + "\n" + "\n".join(thought_lines(tail)) + "\n" + keys
         else:
             first = " " + " · ".join(parts) + f" · {len(a.messages)} messages "
             keys = " /help · Esc, Enter: new line · Ctrl+C on an empty line: quit "
+        if self.saving_task:
+            first += f"\n ◆ saving the project memory (task {self.saving_task}), "\
+                     f"{_duration(time.monotonic() - self.saving_since)} "
         return first + "\n" + keys
 
     # ------------------------------------------------------------------ typing while the agent works
@@ -432,18 +450,38 @@ class Repl:
     async def distill(self, cases: list) -> None:
         for c in cases:
             self.say(f"project memory: the model distills the case of task {c.task}…")
+            self.saving_since, self.saving_task = time.monotonic(), c.task
             try:
                 said = await memory.distill(self.notes, c, self.agent.ask)
             except ModelError as e:
                 said = f"project memory: model error ({e}); /memory distill tries again"
             if said:
                 self.say(said)
+        self.saving_task = ""
+
+    def save_in_background(self, cases: list) -> None:
+        """The memory is updated while the user goes on (after any update still running)."""
+        if not cases:
+            return
+        before = self.background
+
+        async def go():
+            if before is not None:
+                try:
+                    await before
+                except BaseException:
+                    pass
+            await self.distill(cases)
+        self.background = asyncio.ensure_future(go())
 
     async def memory(self, arg: str) -> None:
         what = arg.strip() or "status"
         waiting = memory.pending(self.notes)
         if what == "distill":
-            await self.distill(waiting) if waiting else self.say("project memory: nothing waiting")
+            if waiting:
+                self.save_in_background(waiting)
+            else:
+                self.say("project memory: nothing waiting")
             return
         size = len(memory._read(layout.memory_path(self.notes)))
         updated = memory.read_state(self.notes).get("updatedAt", "never")
@@ -497,7 +535,7 @@ class Repl:
         if old is not None and old.opened:
             if old.queries:
                 tasks.append_queries(self.notes, old.task, old.queries)
-            await self.distill([old])
+            self.save_in_background([old])
 
     async def turn(self, prompt: str, require: str | None = None) -> None:
         loop = asyncio.get_running_loop()
@@ -584,13 +622,21 @@ class Repl:
         return cases
 
     async def leave(self) -> None:
-        """Quitting: the project memory first; Ctrl+C meanwhile quits without it."""
+        """Quitting: the project memory first (an update running in the background, then what is left);
+        Ctrl+C meanwhile quits without it."""
+        running = self.background is not None and not self.background.done()
         cases = self.to_save()
-        if not cases:
+        if not cases and not running:
             return
         self.say("saving the project memory before quitting… (Ctrl+C: quit without it)")
         loop = asyncio.get_running_loop()
-        self.saving = asyncio.ensure_future(self.distill(cases))
+        before = self.background
+
+        async def everything():
+            if before is not None and not before.done():
+                await before
+            await self.distill(self.to_save())
+        self.saving = asyncio.ensure_future(everything())
         try:
             loop.add_signal_handler(signal.SIGINT, self.saving.cancel)
         except (NotImplementedError, RuntimeError):
@@ -598,6 +644,8 @@ class Repl:
         try:
             await self.saving
         except asyncio.CancelledError:
+            if before is not None and not before.done():
+                before.cancel()
             self.say("quitting without saving the memory: the next start offers it (/memory distill)", "warn")
         finally:
             try:
