@@ -123,8 +123,11 @@ def in_repo(ctx: Context, top: str, path: str | None) -> str | None:
     if "\0" in path:
         raise GitError("a path must not contain NUL")
     full = os.path.normpath(path if os.path.isabs(path) else os.path.join(ctx.areas.project, path))
+    if full != top and not full.startswith(top + os.sep) and not os.path.isabs(path):
+        full = os.path.normpath(os.path.join(top, path))            # given relative to the repository
     if full != top and not full.startswith(top + os.sep):
-        raise GitError(f"{path} is not inside the repository {os.path.relpath(top, ctx.areas.project)}")
+        raise GitError(f"{path} is not inside the repository {os.path.relpath(top, ctx.areas.project)} "
+                       "(a path relative to the project or to the repository)")
     rel = os.path.relpath(full, top)
     return "." if rel == "." else rel
 

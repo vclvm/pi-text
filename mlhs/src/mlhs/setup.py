@@ -250,6 +250,11 @@ def run(path: Path, ask: Ask, say: Say, check: bool = True,
             reply = q.number(f"model.{mid}.reply", f"  {mid}: the most tokens of one reply",
                              int(old.get("maxTokens") or 32768))
             model["list"].append({"id": mid, "contextWindow": window, "maxTokens": reply})
+        shown = from_data({**values, "model": {**model, "list": model["list"]}}, env={})
+        for m in shown.models:
+            params = shown.params_for(m.id)
+            say(f"  {m.id} is asked with: " + (", ".join(f"{k} {v}" for k, v in params.items())
+                                               or "the router's defaults (no MODEL_PARAMS match it)"))
         default = model.get("default") if model.get("default") in chosen else (chosen[0] if chosen else "")
         model["default"] = q.text("model.default", "The model it starts with", default) if len(chosen) > 1 else default
 

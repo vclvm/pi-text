@@ -87,3 +87,17 @@ def test_missing_ca_file_is_explained(tmp_path):
     f.write_text(f"network: {{ca_certs: '{tmp_path}/nope.pem'}}\n")
     with pytest.raises(ConfigError, match="ca_certs"):
         client_options(load(f, env={}))
+
+
+def test_recommended_params_unless_the_config_says_otherwise(tmp_path):
+    f = tmp_path / "c.yaml"
+    f.write_text("model: {list: [{id: glm-latest}, {id: qwen-latest}, {id: mistral}]}\n")
+    cfg = load(f, env={})
+    assert cfg.params_for("glm-latest") == {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high",
+                                            "keep_thinking": "field"}
+    assert cfg.params_for("qwen-latest")["top_k"] == 20 and cfg.params_for("mistral") == {}
+    f.write_text("model: {list: [{id: glm-latest}]}\n"
+                 "bridge: {MODEL_PARAMS: {'glm*': {temperature: 0.6}, 'glm-latest': {reasoning_effort: max}}}\n")
+    cfg = load(f, env={})
+    assert cfg.params_for("glm-latest") == {"temperature": 0.6, "reasoning_effort": "max"}
+    assert "glm-latest: temperature 0.6, reasoning_effort max" in describe(cfg)

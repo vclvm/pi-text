@@ -18,6 +18,19 @@ from . import secrets
 HOME = Path(os.environ.get("MLHS_HOME", "~/.mlhs")).expanduser()
 
 
+# Request fields per model family, sent unless the config's bridge.MODEL_PARAMS says otherwise (an
+# entry of the same pattern there replaces one of these; a later entry wins where both match). The
+# sampling values are the ones the model makers recommend for their thinking mode; without them a
+# router's defaults apply, and thinking models wander. keep_thinking: the model's own thinking of the
+# current run goes back to it (as reasoning_content), so it doesn't redo its analysis at every step.
+DEFAULT_MODEL_PARAMS = {
+    "glm*": {"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "high", "keep_thinking": "field"},
+    "qwen*": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0, "presence_penalty": 0,
+              "keep_thinking": "field"},
+    "gemma*": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "keep_thinking": "off"},
+}
+
+
 class ConfigError(Exception):
     pass
 
@@ -70,9 +83,26 @@ class Config:
             return self.models[0]
         raise ConfigError("no model: set model.default or model.list in the config")
 
+    def model_params(self) -> dict:
+        """MODEL_PARAMS as sent: the defaults, then the config's (its entries win)."""
+        own = self.bridge.get("MODEL_PARAMS") or {}
+        if not isinstance(own, dict):
+            raise ConfigError("bridge.MODEL_PARAMS must be a map: model id or glob → request fields")
+        return {**DEFAULT_MODEL_PARAMS, **own}
+
+    def params_for(self, model_id: str) -> dict:
+        """The request fields one model gets (as the bridge merges them: every matching entry, in order)."""
+        import fnmatch
+        merged: dict = {}
+        for pattern, params in self.model_params().items():
+            if pattern == model_id or fnmatch.fnmatchcase(model_id, pattern):
+                merged.update(params)
+        return merged
+
     def bridge_env(self) -> dict[str, str]:
         """The environment the bridge's Settings.from_env() reads."""
         env = {k: json.dumps(v) if isinstance(v, (dict, list)) else str(v) for k, v in self.bridge.items()}
+        env["MODEL_PARAMS"] = json.dumps(self.model_params())
         env["PI_TEXT_URL"] = self.url
         env["PI_TEXT_KEY"] = self.key
         if self.api:
@@ -336,9 +366,12 @@ def _mask(value: str) -> str:
 
 
 def describe(cfg: Config) -> str:
+    params = [f"            {m.id}: " + (", ".join(f"{k} {v}" for k, v in cfg.params_for(m.id).items()) or "the router's defaults")
+              for m in cfg.models]
     lines = [f"config      {cfg.path}{'' if cfg.path and cfg.path.exists() else ' (missing: mlhs init)'}",
              f"router      {cfg.url or '(not set)'}",
              f"models      {', '.join(m.id for m in cfg.models) or '(none)'}; default {cfg.default_model or '(first)'}",
+             *params,
              f"workspace   {cfg.notes_root} (projects: {cfg.projects_root})",
              f"jira        {cfg.jira_url or '(off)'}",
              f"confluence  {cfg.confluence_url or '(off)'}",

@@ -110,11 +110,13 @@ class Case:
         by = {s: sum(1 for h in self.hypotheses if h["status"] == s) for s in STATUSES}
         return ", ".join(f"{n} {s}" for s, n in by.items() if n) or "none"
 
-    def pinned(self, budget: int, checkpoint: int) -> str:
+    def pinned(self, budget: int, checkpoint: int, reports: str = "") -> str:
         """The short form for the end of every request."""
         if not self.opened:
             return ""
         lines = [f"Question: {self.question}", f"Done when: {self.done_when}"]
+        if reports:
+            lines.append(f"Reports: write them with `write` to {reports}/<name>.md (relative: tasks/{self.task}/…)")
         if self.scope_in or self.scope_out:
             lines.append(f"Scope: {', '.join(self.scope_in) or '-'}" + (f"; out: {', '.join(self.scope_out)}" if self.scope_out else ""))
         for h in self.hypotheses:

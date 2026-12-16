@@ -35,15 +35,48 @@ def _binary(path: str) -> bool:
         return b"\0" in f.read(8192)
 
 
+# ---------------------------------------------------------------------------- finding the path
+
+NOTES_TOP = ("tasks", "docs", "inbox", "sources", ".context", "current-task.md")
+
+
+def top_level(root: str, limit: int = 40) -> str:
+    try:
+        names = sorted((e.name + ("/" if e.is_dir() else "")) for e in os.scandir(root)
+                       if not e.name.startswith(".") or e.name in (".context",))
+    except OSError:
+        return "?"
+    return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def where(ctx: Context) -> str:
+    """The hint that goes with a path that isn't there."""
+    a = ctx.areas
+    return (f"Paths are relative to the project {a.project} (its top level: {top_level(a.project)}). "
+            f"The notes are at {a.notes} ({top_level(a.notes)}): give their files by absolute path, or "
+            "as tasks/…, docs/…, inbox/…, sources/…. Look with ls or find before guessing a name.")
+
+
+def locate(ctx: Context, path: str) -> str:
+    """The real path to read: in the project; a relative path the project doesn't have but the notes do
+    (tasks/…, docs/…) is the notes' file. Raises FileNotFoundError, with where things are, if neither."""
+    real = ctx.areas.resolve(path or ".")
+    if os.path.exists(real):
+        return real
+    if path and not os.path.isabs(path):
+        other = ctx.areas.resolve(os.path.join(ctx.areas.notes, path))
+        if os.path.exists(other):
+            return other
+    raise FileNotFoundError(f"{path} doesn't exist. {where(ctx)}")
+
+
 # ---------------------------------------------------------------------------- read
 
 def read(args: dict, ctx: Context) -> str:
-    real = ctx.areas.resolve(args.get("path", ""))
+    real = locate(ctx, args.get("path", ""))
     shown = ctx.areas.display(real)
     if os.path.isdir(real):
         return f"Error: {shown} is a folder; use ls"
-    if not os.path.exists(real):
-        return f"Error: {shown} does not exist"
     if _binary(real):
         return f"Error: {shown} is a binary file ({os.path.getsize(real)} bytes)"
     offset = max(1, int(args.get("offset") or 1))
@@ -73,10 +106,10 @@ def read(args: dict, ctx: Context) -> str:
 # ---------------------------------------------------------------------------- ls
 
 def ls(args: dict, ctx: Context) -> str:
-    real = ctx.areas.resolve(args.get("path") or ".")
+    real = locate(ctx, args.get("path") or ".")
     shown = ctx.areas.display(real)
     if not os.path.isdir(real):
-        return f"Error: {shown} is not a folder"
+        return f"Error: {shown} is a file, not a folder: read it"
     entries = []
     with os.scandir(real) as it:
         for e in it:
@@ -123,7 +156,7 @@ def _show(ctx: Context, path: str) -> str:
 
 def find(args: dict, ctx: Context) -> str:
     pattern = str(args.get("pattern") or "*")
-    real = ctx.areas.resolve(args.get("path") or ".")
+    real = locate(ctx, args.get("path") or ".")
     files: list[str] = []
     rg = _rg()
     if rg:
@@ -145,7 +178,7 @@ def grep(args: dict, ctx: Context) -> str:
     pattern = args.get("pattern")
     if not isinstance(pattern, str) or not pattern:
         return "Error: pattern is required"
-    real = ctx.areas.resolve(args.get("path") or ".")
+    real = locate(ctx, args.get("path") or ".")
     glob = args.get("glob")
     ignore_case = bool(args.get("ignore_case"))
     context = max(0, min(int(args.get("context") or 0), 5))

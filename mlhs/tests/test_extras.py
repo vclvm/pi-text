@@ -49,7 +49,8 @@ def test_thinking_level_goes_with_every_request(tmp_path):
     router = Router(["a", "b"])
     agent = make_agent(tmp_path, router)
     asyncio.run(agent.run("one"))
-    assert "reasoning_effort" not in router.requests[0]
+    assert router.requests[0]["reasoning_effort"] == "high"                # glm*'s default
+    assert router.requests[0]["temperature"] == 1.0 and router.requests[0]["top_p"] == 0.95
     agent.thinking = "max"
     asyncio.run(agent.run("two"))
     assert router.requests[1]["reasoning_effort"] == "max"

@@ -41,21 +41,37 @@ def project_section(areas: Areas, now: dt.datetime | None = None, services: list
     notes = areas.notes
     task_id = layout.task_id(notes)
     now = now or dt.datetime.now()
-    parts = [
-        "# This project\n\n"
-        f"- The project: {areas.project} (paths relative to it)\n"
-        f"- Its notes folder: {notes}\n"
-        f"- Reports of the current task go into its folder {layout.task_dir(notes, task_id)}/; earlier "
-        f"tasks, their texts (task.md) and reports are in the other folders of {layout.tasks_dir(notes)}/\n"
-        f"- The project's documentation: {layout.docs_dir(notes)}/; your working notes: "
-        f"{layout.scratch_dir(notes)}/; files the user gives you for this task: {layout.inbox_dir(notes)}/ "
-        f"(they move to the task's folder when the task ends); what outlives tasks (exports, schema dumps): "
-        f"{layout.sources_dir(notes)}/\n"
-        f"- Now: {now.strftime('%Y-%m-%d %H:%M')} (a report's name starts with {now.strftime('%Y-%m-%d_%H-%M-%S')})"
-        + (f"\n- The current branch: {branch}" if (branch := current_branch(areas.project)) else "")
-        + "\n- " + (f"Configured, with read-only tools: {', '.join(services)}" if services
-                    else "Jira, Confluence and the web: not configured, no tools for them")
+    from .tools.fs import top_level
+    from .tools.git import repositories
+    task_folder = layout.task_dir(notes, task_id)
+    repos = [r for r in repositories(areas.project) if r != "."]
+    branch = current_branch(areas.project)
+    lines = [
+        "# This project, and where things are",
+        "",
+        f"- The project: {areas.project}. Give its files relative to it.",
+        f"  Its top level: {top_level(areas.project)}",
     ]
+    if repos:
+        lines.append(f"  Its git repositories (`repo` of the git tools): {', '.join(repos[:30])}"
+                     + (f" and {len(repos) - 30} more" if len(repos) > 30 else ""))
+    if branch:
+        lines.append(f"  The current branch: {branch}")
+    lines += [
+        f"- Its notes folder: {notes}. Not part of the project; read its files by absolute path.",
+        f"  - reports of the current task: {task_folder}/",
+        f"  - earlier tasks: {layout.tasks_dir(notes)}/<id>/ (task.md, reports, case.md)",
+        f"  - the project's documentation: {layout.docs_dir(notes)}/",
+        f"  - your working notes: {layout.scratch_dir(notes)}/",
+        f"  - files the user gave for this task: {layout.inbox_dir(notes)}/; for every task: {layout.sources_dir(notes)}/",
+        "- `write` and `edit` take paths relative to the notes folder: "
+        f"`tasks/{task_id}/<name>.md`, `docs/<name>.md`, `.context/scratch/<name>.md`. Nothing else is writable.",
+        "- A folder or file name you haven't seen in a listing is a guess: `ls` or `find` first.",
+        f"- Now: {now.strftime('%Y-%m-%d %H:%M')} (a report's name starts with {now.strftime('%Y-%m-%d_%H-%M-%S')})",
+        "- " + (f"Configured, with read-only tools: {', '.join(services)}" if services
+                else "Jira, Confluence and the web: not configured, no tools for them"),
+    ]
+    parts = ["\n".join(lines)]
     path = os.path.join(areas.project, "AGENTS.md")
     text = load(path, MAX_FILE) if os.path.isfile(path) and not os.path.islink(path) else ""
     if text:

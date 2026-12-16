@@ -62,7 +62,7 @@ class Focus:
         return self.budget + self.case.extra_budget
 
     def pinned(self) -> str:
-        return self.case.pinned(self.budget, self.checkpoint)
+        return self.case.pinned(self.budget, self.checkpoint, layout.task_dir(self.notes, self.case.task))
 
     def on_tool(self, name: str, args: object = None, result: str = "") -> None:
         c = self.case

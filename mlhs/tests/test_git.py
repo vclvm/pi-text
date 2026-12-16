@@ -123,3 +123,12 @@ def test_umbrella_folder_with_several_repositories(tmp_path, tools):
     assert "attempts = 5" in out
     assert tools.call("git_show", {"repo": "be/orders", "rev": "main", "path": "be/billing/src/Retry.java"}, ctx).startswith("Error:")
     assert tools.call("git_log", {"repo": "../.."}, ctx).startswith("Error:")
+
+
+def test_paths_relative_to_the_repository_work_too(tmp_path, tools):
+    root = tmp_path / "Projects" / "all"
+    make_repo(root / "be" / "orders")
+    ctx = Context(Areas.create(root, tmp_path / "notes"))
+    by_project = tools.call("git_log", {"repo": "be/orders", "path": "be/orders/src/Retry.java"}, ctx)
+    by_repo = tools.call("git_log", {"repo": "be/orders", "path": "src/Retry.java"}, ctx)
+    assert by_project == by_repo and "initial retry" in by_repo

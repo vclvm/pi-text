@@ -69,7 +69,9 @@ def test_hypothesis_needs_evidence_to_be_confirmed(tmp_path):
     reg.call("evidence", {"claim": "x", "source": "a:1", "hypothesis": "H1"}, ctx)
     assert "did you look" in reg.call("hypothesis", {"id": "H1", "status": "confirmed"}, ctx)
     assert reg.call("evidence", {"claim": "x"}, ctx).startswith("Error:")
-    assert reg.call("evidence", {"claim": "x", "source": "s", "hypothesis": "H9"}, ctx).startswith("Error:")
+    linked_later = reg.call("evidence", {"claim": "x", "source": "s", "hypothesis": "H9"}, ctx)
+    assert linked_later.startswith("E2 recorded.") and "H9 doesn't exist (yet: H1)" in linked_later
+    assert reg.call("hypothesis", {"id": "H7", "text": "a new one", "status": "testing"}, ctx).startswith("H2 [testing]")
     assert "Parked" in reg.call("park", {"question": "why does reporting read ORDERS?"}, ctx)
     assert "nobody can run it" in reg.call("request_data", {"sql": "select 1 from dual", "why": "w"}, ctx)
     asyncio.run(agent.model.close())

@@ -157,3 +157,11 @@ def test_repl_commands(areas):
     assert repl.agent.ctx.task_dir.startswith("tasks/")
     assert asyncio.run(repl.handle("/nope")) is True and "unknown command" in repl.console.export_text()
     assert asyncio.run(repl.handle("/quit")) is False
+
+
+def test_the_prompt_says_where_things_are(areas):
+    os.makedirs(os.path.join(areas.project, "be-services"))
+    text = context.system_prompt(areas)
+    assert "Its top level: be-services/" in text
+    assert f"reports of the current task: {areas.notes}/tasks/initial/" in text
+    assert "`tasks/initial/<name>.md`" in text and "is a guess: `ls` or `find` first" in text

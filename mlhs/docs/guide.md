@@ -87,7 +87,7 @@ mlhs refuses it otherwise (`chmod 600`). `mlhs config path` prints where it is.
 | `model.key` | | its API key |
 | `model.default` | the first listed | the model mlhs starts with |
 | `model.list` | | `{id, contextWindow, maxTokens}` per model: compaction and the reply's room use them |
-| `bridge` | `{}` | the bridge's settings (`Settings.from_env` in `bridge.py`): `MODEL_PARAMS` (request fields per model, e.g. `{"glm*": {reasoning_effort: high}}`), `FINISH_CHECK`, `MIN_REQUEST_INTERVAL`, `RECOVER`… |
+| `bridge` | `{}` | the bridge's settings (`Settings.from_env` in `bridge.py`): `MODEL_PARAMS` (request fields per model id or glob), `FINISH_CHECK`, `MIN_REQUEST_INTERVAL`, `RECOVER`… Without `MODEL_PARAMS`, mlhs sends the makers' recommended values for thinking models: `glm*` temperature 1.0, top_p 0.95, reasoning_effort high; `qwen*` temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence_penalty 0; `gemma*` temperature 1.0, top_p 0.95, top_k 64. An entry of the same pattern in the config replaces one of these. `mlhs config show` lists what each model gets |
 | `workspace.notes` | `~/mlhs_workspace` | the notes of all projects, outside their repositories |
 | `workspace.projects` | `~/Projects` | a project maps to `<notes>/<its path below this folder>` |
 | `jira.url`, `jira.token` | | Jira; a token `email:api-token` (Cloud) goes as Basic, any other as Bearer |

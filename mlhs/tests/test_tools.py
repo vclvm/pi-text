@@ -78,3 +78,16 @@ def test_write_and_edit_notes(ctx, tools):
     assert tools.call("write", {"path": "current-task.md", "content": "x"}, ctx).startswith("Error:")
     # the agent reads its notes by absolute path
     assert "## A" in tools.call("read", {"path": os.path.join(ctx.areas.notes, "tasks/initial/r.md")}, ctx)
+
+
+def test_a_missing_path_says_where_things_are(ctx, tools):
+    out = tools.call("grep", {"pattern": "x", "path": "investigations"}, ctx)
+    assert out.startswith("Error: investigations doesn't exist.") and "its top level: bin.dat, node_modules/, src/, up/" in out
+    assert f"The notes are at {ctx.areas.notes}" in out
+    assert "doesn't exist" in tools.call("ls", {"path": "nope"}, ctx)
+
+
+def test_notes_files_by_their_relative_name(ctx, tools):
+    tools.call("write", {"path": "docs/index.md", "content": "# Docs"}, ctx)
+    assert "# Docs" in tools.call("read", {"path": "docs/index.md"}, ctx)          # not in the project: the notes'
+    assert "index.md" in tools.call("ls", {"path": "docs"}, ctx)

@@ -72,6 +72,8 @@ def hypothesis(args: dict, ctx: Context) -> str:
         if not ev:
             raise ValueError(f"{hid} has no evidence yet: record what {status} it with evidence first")
     text = str(args.get("text") or "").strip()
+    if hid and hid not in {h["id"] for h in c.hypotheses} and text:
+        hid = ""                                       # a new one, whatever id the model guessed for it
     if not hid and not text:
         raise ValueError("a new hypothesis needs its text (or give the id of one to change)")
     h = c.hypothesis(text, status, str(args.get("refute_by") or "").strip(), hid)
@@ -90,10 +92,17 @@ def evidence(args: dict, ctx: Context) -> str:
     if not claim or not source:
         raise ValueError("claim and source are required: a source is path:line, a commit, a ticket key, a page, "
                          "or a file of inbox/")
-    e = focus.case.add_evidence(claim, source, str(args.get("hypothesis") or "").strip().upper())
+    wanted = str(args.get("hypothesis") or "").strip().upper()
+    known = {h["id"] for h in focus.case.hypotheses}
+    note = ""
+    if wanted and wanted not in known:                # e.g. the hypothesis is created later in the same reply
+        note = (f" {wanted} doesn't exist (yet: {', '.join(sorted(known)) or 'none'}), so it isn't linked; "
+                "create the hypothesis, then link evidence to it in a later call.")
+        wanted = ""
+    e = focus.case.add_evidence(claim, source, wanted)
     focus.case.progress()
     focus.save()
-    return f"{e['id']} recorded" + (f" for {e['hypothesis']}" if e["hypothesis"] else "") + "."
+    return f"{e['id']} recorded" + (f" for {e['hypothesis']}" if e["hypothesis"] else "") + "." + note
 
 
 def park(args: dict, ctx: Context) -> str:
