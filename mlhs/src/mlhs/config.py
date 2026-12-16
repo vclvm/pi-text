@@ -78,6 +78,9 @@ class Config:
         if self.api:
             env["PI_TEXT_API"] = self.api
         env.setdefault("TRACE", str(self.home / "logs" / "trace.log"))
+        if env["TRACE"] == "-":                       # "-" is a server's stderr: mlhs draws on the terminal
+            env["TRACE"] = str(self.home / "logs" / "trace.log")
+        env.setdefault("PROTOCOL_TAG", "mlhs_tool_call")
         return env
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -29,6 +30,12 @@ from .sessions import Session, summary_message
 from .tools import Context, Registry
 
 Events = Callable[[str, Any], None]
+# What a model sometimes leaves of the text protocol around its calls (a closing tag on its own)
+LEFTOVER = re.compile(r"</?(?:mlhs_tool_call|pi_tool_call|tool_call)\b[^>]*>")
+
+
+def clean(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", LEFTOVER.sub("", text)).strip()
 MAX_STEPS = 200   # model requests in one run; a run that needs more is stuck
 
 
@@ -178,7 +185,7 @@ class Agent:
                         self.usage.add(value)
                         self.counted = len(self.messages)
                         on("usage", value)
-                message: dict[str, Any] = {"role": "assistant", "content": "".join(text).strip()}
+                message: dict[str, Any] = {"role": "assistant", "content": clean("".join(text))}
                 if reasoning:
                     message["reasoning_content"] = "".join(reasoning)
                 if calls:

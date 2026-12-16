@@ -31,7 +31,7 @@ class Router:
         body = json.loads(request.content)
         self.requests.append(body)
         text = "\n".join(m["content"] for m in body["messages"])
-        nonce = re.search(r'id="([0-9a-f]{16})"', text)
+        nonce = re.search(r'<([a-z_]+) id="([0-9a-f]{16})"', text)       # the protocol's tag and nonce
         special = next((r for marker, r in self.special if marker in text), None) if nonce is None else None
         if nonce is None and "summarize an agent's conversation" in text:   # a compaction: no tools
             self.summaries += 1
@@ -42,7 +42,7 @@ class Router:
             reply = self.replies.pop(0)
         if isinstance(reply, list):     # tool calls
             reply = "\n".join(
-                f'<pi_tool_call id="{nonce.group(1)}">\n{json.dumps({"name": n, "arguments": a})}\n</pi_tool_call>'
+                f'<{nonce.group(1)} id="{nonce.group(2)}">\n{json.dumps({"name": n, "arguments": a})}\n</{nonce.group(1)}>'
                 for n, a in reply)
         return httpx.Response(200, json={
             "id": "x", "object": "chat.completion", "model": body["model"],

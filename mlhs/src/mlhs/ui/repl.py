@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 import os
 import re
 import shutil
@@ -33,7 +34,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
 from .. import compaction, memory, sessions
-from ..agent import Agent
+from ..agent import Agent, clean
 from ..commands import Command, split, template
 from ..model import ModelError
 from ..workspace import inbox, layout, tasks
@@ -51,6 +52,7 @@ BUILTIN = {
     "compact": "[what to keep]: summarize the conversation so far to free the context",
     "thinking": "[low|medium|high|max|default]: how much the model thinks before it answers",
     "case": "the current task's case file: question, hypotheses, evidence, parked questions",
+    "thoughts": "the model's thinking of the current (or the last) step, also while it works",
     "memory": "status | distill: put finished tasks' findings into the project memory now",
     "copy": "copy the last answer to the clipboard",
     "quit": "quit, saving the project memory first (also Ctrl+D, or Ctrl+C on an empty line)",
@@ -88,19 +90,55 @@ class Renderer:
       The answer, as Markdown           the text of the last step (no tool calls), without the gutter
 
     A step's text is held until the step ends: then it is clear whether it was talk on the way (it
-    goes into the gutter) or the answer. What the model does right now (thinking, writing, a tool)
-    is in the status bar, not in the transcript (`state`).
+    goes into the gutter) or the answer. What the model does right now is in the status bar
+    (status()): how long it has been thinking, how much, the last words of it, and how long nothing
+    came; the transcript keeps one line per step's thinking, and /thoughts shows it all.
     """
+
+    QUIET = 15            # seconds without anything from the model before the status bar says so
 
     def __init__(self, console: Console):
         self.c = console
         self.step: list[str] = []
         self.state = ""
+        self.thoughts: list[str] = []
+        self.thinking_since: float | None = None
+        self.last_thoughts = ""
+        self.last_event = time.monotonic()
+
+    def thoughts_now(self) -> str:
+        return "".join(self.thoughts) if self.thoughts else self.last_thoughts
+
+    def _end_thinking(self) -> None:
+        if not self.thoughts:
+            return
+        text = "".join(self.thoughts)
+        took = time.monotonic() - (self.thinking_since or time.monotonic())
+        self.last_thoughts, self.thoughts, self.thinking_since = text, [], None
+        self._gutter(f"(thought {_duration(took)}, {_size(len(text))}: /thoughts shows it)")
+
+    def status(self) -> tuple[str, str]:
+        """(what the model does now, the last words of its thinking or "")."""
+        now = time.monotonic()
+        tail = ""
+        if self.thoughts:
+            text = "".join(self.thoughts)
+            line = f"thinking {_duration(now - (self.thinking_since or now))}, {_size(len(text))}"
+            tail = " ".join(text[-300:].split())[-110:]
+        elif self.state == "writing":
+            line = f"writing, {_size(len(''.join(self.step)))}"
+        else:
+            line = self.state or "working"
+        quiet = now - self.last_event
+        if quiet > self.QUIET:
+            line += f" · nothing from the model for {_duration(quiet)}"
+        return line, tail
 
     def begin(self) -> None:
         self.c.print()
         self.c.print("── mlhs " + "─" * max(0, min(self.c.width, 100) - 8), highlight=False, soft_wrap=True)
         self.step, self.state = [], "waiting for the model"
+        self.thoughts, self.thinking_since, self.last_event = [], None, time.monotonic()
 
     def _gutter(self, text: str) -> None:
         for line in text.splitlines() or [""]:
@@ -108,14 +146,16 @@ class Renderer:
 
     def _talk(self) -> None:
         """The step's text so far was talk on the way: into the gutter."""
-        text = "".join(self.step).strip()
+        self._end_thinking()
+        text = clean("".join(self.step))
         self.step = []
         if text:
             self._gutter(text)
 
     def end_text(self) -> None:
         """The run ends here: what the step said is the answer."""
-        text = "".join(self.step).strip()
+        self._end_thinking()
+        text = clean("".join(self.step))
         self.step, self.state = [], ""
         if text:
             self.c.print()
@@ -124,10 +164,15 @@ class Renderer:
             md.flush()
 
     def __call__(self, kind: str, data: Any) -> None:
+        self.last_event = time.monotonic()
         if kind == "text":
+            self._end_thinking()
             self.step.append(data)
             self.state = "writing"
         elif kind == "reasoning":
+            if self.thinking_since is None:
+                self.thinking_since = time.monotonic()
+            self.thoughts.append(data)
             self.state = "thinking"
         elif kind == "tool_start":
             self._talk()
@@ -167,6 +212,15 @@ class Renderer:
             self._gutter(f"◆ {data['text']}")
         elif kind == "turn_end":
             self.end_text()
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _size(chars: int) -> str:
+    return f"{chars / 1000:.1f}k characters" if chars >= 1000 else f"{chars} characters"
 
 
 def _esc(text: str) -> str:
@@ -233,8 +287,11 @@ class Repl:
         working = self.running is not None and not self.running.done()
         if working:
             queued = f" · {len(self.follow)} queued" if self.follow else ""
-            first = f" ▶ {self.render.state or 'working'} · " + " · ".join(parts) + " "
-            keys = f" Enter: a hint for its next step · +text: after the run{queued} · Ctrl+C: stop "
+            now, tail = self.render.status()
+            first = f" ▶ {now} · " + " · ".join(parts) + " "
+            keys = f" Enter: a hint for its next step · +text: after the run{queued} · /thoughts · Ctrl+C: stop "
+            if tail:
+                return first + "\n  …" + tail + "\n" + keys
         else:
             first = " " + " · ".join(parts) + f" · {len(a.messages)} messages "
             keys = " /help · Esc, Enter: new line · Ctrl+C on an empty line: quit "
@@ -259,8 +316,10 @@ class Repl:
                 self.say("queued: it goes after this run")
             elif text == "/case":
                 self.show_case()
+            elif text == "/thoughts":
+                self.show_thoughts()
             elif COMMAND.match(text):
-                self.say("commands wait for the end of the run: +/command queues one", "warn")
+                self.say("commands wait for the end of the run (+/command queues one); /case and /thoughts work now", "warn")
             elif run.done():                    # it finished meanwhile: the next message
                 self.follow.append(text)
             else:
@@ -391,6 +450,16 @@ class Repl:
         self.say(f"project memory: {layout.memory_path(self.notes)}, {size} characters, updated {str(updated)[:16]}; "
                  f"{len(memory.topic_names(self.notes))} topic(s); {len(waiting)} finished task(s) waiting to be "
                  "distilled (/memory distill)")
+
+    def show_thoughts(self, limit: int = 6000) -> None:
+        text = self.render.thoughts_now()
+        if not text:
+            self.say("no thinking yet (or the model sends none)")
+            return
+        if len(text) > limit:
+            self.say(f"(the last {limit:,} of {len(text):,} characters)")
+            text = text[-limit:]
+        self.render._gutter(text)
 
     def show_case(self) -> None:
         c = self.agent.focus.case if self.agent.focus else None
@@ -574,6 +643,8 @@ class Repl:
             await self.task(arg)
         elif name == "case":
             self.show_case()
+        elif name == "thoughts":
+            self.show_thoughts()
         elif name == "memory":
             await self.memory(arg)
         elif name in self.prompts:

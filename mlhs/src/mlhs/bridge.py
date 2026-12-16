@@ -54,7 +54,7 @@ log = logging.getLogger("mlhs.bridge")
 # vLLM/sglang with tool parsers that cut <tool_call>…</tool_call> out of the text even when the
 # request has no `tools`. <tool_call> is still accepted in replies as an alias.
 DEFAULT_TAG = "pi_tool_call"
-ALIAS_TAGS = ("tool_call",)
+ALIAS_TAGS = ("tool_call", "pi_tool_call")   # pi_tool_call: the tag's earlier name
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 RESULT_TAG = "<tool_result"
@@ -2687,6 +2687,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
 
 
 def _setup_logging() -> None:
+    """For the bridge as a server only: mlhs logs into ~/.mlhs/logs (model.quiet_logging), never onto
+    the terminal it draws on."""
     if not log.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
@@ -2694,5 +2696,7 @@ def _setup_logging() -> None:
     log.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
 
 
-_setup_logging()
-app = create_app()
+def server_app() -> FastAPI:
+    """`uvicorn mlhs.bridge:server_app --factory`: the bridge as an HTTP server for another agent."""
+    _setup_logging()
+    return create_app()

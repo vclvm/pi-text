@@ -146,7 +146,13 @@ The answer, as Markdown                 when it is done, without the bar
 
 The two lines under the input are the status: the model, how full the context is, the task, the
 case (calls of its budget, calls since new evidence, evidence found) and, while the agent works,
-what it does right now (thinking, writing, running a tool); the second line, what the keys do now.
+what it does right now: how long it has been thinking and how much (`thinking 2m15s, 8.4k
+characters`), with the last words of it on a line of their own, writing, running a tool, and
+`nothing from the model for 45s` when the stream goes quiet; the last line, what the keys do now.
+After a step, the transcript keeps one line of its thinking (`(thought 2m15s, …)`); `/thoughts`
+shows the thinking itself. A model that thinks without end is stopped by the bridge at 70% of the
+reply's room (`REASONING_BUDGET`) and asked to act; one that sends nothing for 2 minutes is asked
+again.
 
 **While the agent works** the input line stays (`»`): a line typed there reaches the agent after its
 current step, without stopping it; a line starting with `+` waits for the end of the run and goes
@@ -157,6 +163,7 @@ next (`+/case`, `+now write the report`); `/case` shows the case at once.
 | `/design [focus]`, `/investigate [question]`, `/review [focus]`, `/document [what]` | the kind of work; the report goes into the task's folder (`docs/` for `/document`). `/investigate` and `/review` open a case first |
 | `/task [status\|new [--keep file…]]` | the current task; `new` archives it with its `inbox/` and starts a new one and a new conversation |
 | `/case` | the task's case file |
+| `/thoughts` | the model's thinking of the current (or last) step, in full; works while the agent works too |
 | `/inbox [clean <task>\|older <days>\|all]` | what `inbox/` and finished tasks' files take; deleting them after you confirm |
 | `/memory [distill]` | the project memory; finished tasks' cases into it now |
 | `/resume [n]` | the project's conversations, newest first; `n` continues one |

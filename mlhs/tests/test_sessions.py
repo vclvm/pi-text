@@ -66,7 +66,7 @@ def test_agent_records_the_session_and_compacts_when_near_the_window(tmp_path):
     meta, loaded, model = sessions.load(agent.session.path)
     assert loaded == agent.messages and model == "glm-test" and meta["task"] == "initial"
     summary_request = [r for r in router.requests if "summarize an agent's conversation" in r["messages"][0]["content"]]
-    assert summary_request and "pi_tool_call" not in json.dumps(summary_request[0])   # no tools in it
+    assert summary_request and "_tool_call id=" not in json.dumps(summary_request[0])   # no tools in it
     asyncio.run(agent.model.close())
 
 

@@ -96,3 +96,8 @@ def quiet_logging(logfile: Path) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(logging.INFO)
+    for name in ("mlhs.bridge", "httpx", "httpcore"):     # their own handlers would write on the screen
+        logger = logging.getLogger(name)
+        logger.handlers[:] = []
+        logger.propagate = True
+    logging.getLogger("httpx").setLevel(logging.WARNING)
