@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  apiUrl, failure, formatPage, formatResults, pagePath, pageRef, searchCql, searchPath, storageToText,
+  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, markdownToStorage, pagePath, pageRef, searchCql,
+  searchPath, storageToText, updateBody, writeParents,
 } from "../extensions/lib/confluence.ts";
 
 test("the agent asks the proxy over plain http, with the context path kept", () => {
@@ -72,4 +73,40 @@ test("the proxy's 502 becomes what to do, not an HTML page", () => {
   assert.doesNotMatch(text, /<html>/);
   assert.match(failure(504, "timed out", "page 1", "wiki.corp"), /didn't answer in time/);
   assert.match(failure(500, "boom", "page 1"), /^HTTP 500/);                 // Confluence's own error stays as it is
+});
+
+
+test("writing: the allowed pages, and whether a page is below them", () => {
+  assert.deepEqual(writeParents(" 100, 200 x,"), ["100", "200"]);
+  assert.deepEqual(writeParents(undefined), []);
+  const deep = { id: "111", ancestors: [{ id: "1" }, { id: "100" }, { id: "110" }] };
+  assert.equal(allowedRoot(deep, ["100"], false), "100");
+  assert.equal(allowedRoot({ id: "100", ancestors: [{ id: "1" }] }, ["100"], false), null);   // the page itself: not changed
+  assert.equal(allowedRoot({ id: "100", ancestors: [{ id: "1" }] }, ["100"], true), "100");   // but a parent of new pages
+  assert.equal(allowedRoot({ id: "5", ancestors: [{ id: "1" }] }, ["100"], true), null);
+});
+
+test("Markdown becomes the storage format", () => {
+  const xml = markdownToStorage([
+    "# Title", "", "Text with *em*, **bold**, `a<b>` and [a link](https://x.example?a=1&b=2).", "next line", "",
+    "- one", "- two", "  - nested", "- three", "", "1. first", "2. second", "",
+    "| A | B |", "|---|---|", "| 1 | 2 |", "", "> quoted", "", "```java", 'if (a < b) x("]]>");', "```", "---", "snake_case_name",
+  ].join("\n"));
+  assert.match(xml, /^<h1>Title<\/h1><p>Text with <em>em<\/em>, <strong>bold<\/strong>, <code>a&lt;b&gt;<\/code> and /);
+  assert.match(xml, /<a href="https:\/\/x\.example\?a=1&amp;b=2">a link<\/a>\.<br \/>next line<\/p>/);
+  assert.match(xml, /<ul><li>one<\/li><li>two<ul><li>nested<\/li><\/ul><\/li><li>three<\/li><\/ul><ol><li>first<\/li><li>second<\/li><\/ol>/);
+  assert.match(xml, /<table><tbody><tr><th>A<\/th><th>B<\/th><\/tr><tr><td>1<\/td><td>2<\/td><\/tr><\/tbody><\/table>/);
+  assert.match(xml, /<blockquote><p>quoted<\/p><\/blockquote>/);
+  assert.ok(xml.includes('<ac:parameter ac:name="language">java</ac:parameter><ac:plain-text-body><![CDATA[if (a < b) x("]]]]><![CDATA[>");]]>'), xml);
+  assert.match(xml, /<hr \/><p>snake_case_name<\/p>$/);
+  assert.equal(storageToText(markdownToStorage("## Plan\n\n- a\n- b")), "## Plan\n\n- a\n- b");   // and back
+});
+
+test("the bodies of a new page and of a page's next version", () => {
+  assert.deepEqual(createBody("100", "Report", "<p>x</p>"),
+    { type: "page", title: "Report", ancestors: [{ id: "100" }], body: { storage: { value: "<p>x</p>", representation: "storage" } } });
+  const next = updateBody({ id: 111, version: { number: 3 } }, "T", "<p>y</p>", "fixed");
+  assert.deepEqual(next.version, { number: 4, message: "fixed" });
+  assert.equal(next.id, "111");
+  assert.deepEqual(updateBody({ id: "1", version: { number: 1 } }, "T", "").version, { number: 2 });
 });

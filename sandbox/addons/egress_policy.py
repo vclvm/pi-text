@@ -31,8 +31,15 @@ A plain request with "X-Pibox-Https: 1" (the agent's web tools, for an https:// 
                         Only GET/HEAD pass here, so neither can be changed with these tokens, and
                         on their hosts only their REST API (<context path>/rest/api/…, Jira's
                         /rest/agile/… too): old web actions (/secure/…Action.jspa) can't be reached.
+  CONFLUENCE_WRITE_PARENTS  ids of Confluence pages under which the agent may create and change pages
+                        (see "Writing to Confluence" below). Empty: Confluence stays read-only.
 """
+import asyncio
 import base64
+import json
+import ssl
+import urllib.error
+import urllib.request
 import ipaddress
 import logging
 import os
@@ -111,6 +118,204 @@ def service_refusal(host: str, path: str, services: list = SERVICES) -> str | No
         return None
     allowed = ", ".join(s["path"] + p for s in services if s["host"] == host for p in REST_PATHS[s["name"]])
     return f"on {host} only the REST API is open ({allowed}…), not {path}"
+
+
+# ------------------------------------------------------------------ writing to Confluence
+# With CONFLUENCE_WRITE_PARENTS, two writes pass, and only below those pages (their descendants, not
+# the pages themselves):
+#   POST <ctx>/rest/api/content        a new page, its one ancestor (the parent) below them
+#   PUT  <ctx>/rest/api/content/<id>   a page below them; moved (another ancestor) only to below them
+# Where a page is, the proxy asks Confluence itself (with the token), never the request. The body is
+# read as strict JSON (no duplicate keys) and what goes on is rebuilt from the checked fields alone,
+# so Confluence can't read anything else in it (space, status, restrictions…). Every other write
+# (delete, move, copy, attachments, labels, restrictions, v2 API) is refused, and each allowed one
+# waits for your approval in the console, whatever EGRESS_NO_APPROVAL or --allow-search say.
+WRITE_PARENTS = [p for p in re.split(r"[,\s]+", os.environ.get("CONFLUENCE_WRITE_PARENTS", "")) if p.isdigit()]
+WRITE_MAX = 900_000                          # bytes; below stream_large_bodies (1m), so the body is here
+UPSTREAM_CA = os.environ.get("EGRESS_UPSTREAM_CA", "/tmp/pibox-ca.pem")   # compose.yaml makes it
+
+
+class WriteRefused(Exception):
+    pass
+
+
+def write_kind(method: str, path: str, services: list = SERVICES) -> str | None:
+    """ "create" or "update" for the two Confluence writes that may pass (checked further on its body),
+    None for anything else."""
+    confluence = [s for s in services if s["name"] == "confluence"]
+    if not WRITE_PARENTS or not confluence:
+        return None
+    base = confluence[0]["path"] + "/rest/api/content"
+    if method == "POST" and path == base:
+        return "create"
+    if method == "PUT" and re.fullmatch(re.escape(base) + r"/\d+", path):
+        return "update"
+    return None
+
+
+def _write_refusal(req) -> str | None:
+    """Why a create/update can't pass already from its headers."""
+    if "transfer-encoding" in req.headers or "content-encoding" in req.headers:
+        return "a write needs a plain body with Content-Length (no chunks, no compression)"
+    if "upgrade" in req.headers:
+        return "protocol upgrades (WebSocket) are not allowed"
+    length = req.headers.get("content-length", "")
+    if not length.isdigit() or not 0 < int(length) <= WRITE_MAX:
+        return f"a write needs a body of 1 … {WRITE_MAX} bytes"
+    if "application/json" not in req.headers.get("content-type", "").lower():
+        return "a write's body must be JSON (Content-Type: application/json)"
+    return None
+
+
+def _cafile() -> str | None:
+    """What mitmproxy checks servers against: your company's CAs with the public ones (compose.yaml),
+    or the public ones alone (certifi, as mitmproxy does)."""
+    if os.path.isfile(UPSTREAM_CA):
+        return UPSTREAM_CA
+    try:
+        import certifi
+        return certifi.where()
+    except ImportError:
+        return None
+
+
+def _lookup(svc: dict, page_id: str) -> dict | None:
+    """The page as Confluence has it (with its ancestors and space), None if it doesn't exist.
+    Fetched by the proxy itself: directly, or through the upstream proxy as the agent's requests go."""
+    url = (f"{'https' if svc['tls'] else 'http'}://{svc['host']}:{svc['port']}{svc['path']}"
+           f"/rest/api/content/{page_id}?expand=ancestors,space,version")
+    proxies = {}
+    if UPSTREAM and not _matches(svc["host"], NO_PROXY):
+        proxies = {"http": f"http://{UPSTREAM[1][0]}:{UPSTREAM[1][1]}", "https": f"http://{UPSTREAM[1][0]}:{UPSTREAM[1][1]}"}
+    context = ssl.create_default_context(cafile=_cafile())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=context))
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **({"Authorization": svc["auth"]} if svc["auth"] else {})})
+    try:
+        with opener.open(req, timeout=20) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise WriteRefused(f"Confluence answered {e.code} when the proxy looked up page {page_id}")
+
+
+def _strict_json(raw: bytes) -> dict:
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise WriteRefused("the JSON body has a key twice")
+        return dict(items)
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise WriteRefused(f"the body is not JSON: {e}")
+    if not isinstance(data, dict):
+        raise WriteRefused("the body must be a JSON object")
+    return data
+
+
+def _page_id(value) -> str:
+    v = str(value) if isinstance(value, (int, str)) else ""
+    if not v.isdigit():
+        raise WriteRefused(f"{value!r} is not a page id")
+    return v
+
+
+def _under(page: dict, itself: bool) -> str | None:
+    """The allowed page it is below (or is, with itself), None if none."""
+    chain = [str(a.get("id", "")) for a in page.get("ancestors") or []] + ([str(page.get("id", ""))] if itself else [])
+    return next((p for p in reversed(chain) if p in WRITE_PARENTS), None)
+
+
+def _existing_page(svc: dict, page_id: str, lookup) -> dict:
+    page = lookup(svc, page_id)
+    if not page:
+        raise WriteRefused(f"page {page_id} doesn't exist, or the token may not see it")
+    if page.get("type") != "page" or page.get("status", "current") != "current":
+        raise WriteRefused(f"{page_id} is not a current page")
+    return page
+
+
+def _parent(body: dict) -> str | None:
+    anc = body.get("ancestors")
+    if anc is None:
+        return None
+    if not isinstance(anc, list) or len(anc) != 1 or not isinstance(anc[0], dict):
+        raise WriteRefused('ancestors must be one page: [{"id": "<parent id>"}]')
+    return _page_id(anc[0].get("id"))
+
+
+def _content(body: dict) -> tuple[str, str]:
+    title = body.get("title")
+    if not isinstance(title, str) or not title.strip() or len(title) > 255:
+        raise WriteRefused("a page needs a title (at most 255 characters)")
+    storage = (body.get("body") or {}).get("storage") if isinstance(body.get("body"), dict) else None
+    if (not isinstance(storage, dict) or storage.get("representation") != "storage"
+            or not isinstance(storage.get("value"), str)):
+        raise WriteRefused('the text goes in body.storage: {"value": "<p>…</p>", "representation": "storage"}')
+    return title, storage["value"]
+
+
+def _allowed_list() -> str:
+    return ", ".join(WRITE_PARENTS)
+
+
+def check_write(flow: http.HTTPFlow, kind: str, lookup=None, services: list = SERVICES) -> str:
+    """Checks a create/update against Confluence and rebuilds its body; returns what it does, in words.
+    Raises WriteRefused."""
+    lookup = lookup or _lookup
+    svc = next(s for s in services if s["name"] == "confluence")
+    body = _strict_json(flow.request.content or b"")
+    if body.get("type", "page") != "page":
+        raise WriteRefused("only pages (type: page) can be written")
+    title, value = _content(body)
+    out = {"type": "page", "title": title, "body": {"storage": {"value": value, "representation": "storage"}}}
+    if kind == "create":
+        pid = _parent(body)
+        if not pid:
+            raise WriteRefused('a new page needs its parent: "ancestors": [{"id": "<parent id>"}]')
+        parent = _existing_page(svc, pid, lookup)
+        root = _under(parent, itself=True)
+        if not root:
+            raise WriteRefused(f'page {pid} ("{parent.get("title", "")}") is not one of, or below, the pages '
+                               f"the agent may write under ({_allowed_list()})")
+        space = (parent.get("space") or {}).get("key", "")
+        out |= {"space": {"key": space}, "ancestors": [{"id": pid}]}
+        what = f'create "{title}" below "{parent.get("title", "")}" ({pid}) in {space}'
+    else:
+        page_id = flow.request.path.rsplit("/", 1)[1]
+        page = _existing_page(svc, page_id, lookup)
+        root = _under(page, itself=False)
+        if not root:
+            raise WriteRefused(f'page {page_id} ("{page.get("title", "")}") is not below the pages the agent may '
+                               f"write under ({_allowed_list()}); those pages themselves can't be changed")
+        version = body.get("version")
+        number = version.get("number") if isinstance(version, dict) else None
+        if not isinstance(number, int) or isinstance(number, bool) or number < 2:
+            raise WriteRefused('an update needs the new version: "version": {"number": <current + 1>}')
+        out |= {"id": page_id, "space": {"key": (page.get("space") or {}).get("key", "")}, "version": {"number": number}}
+        message = version.get("message")
+        if isinstance(message, str) and message.strip():
+            out["version"]["message"] = message[:500]
+        what = f'change "{page.get("title", "")}" ({page_id}) to version {number}'
+        if title != page.get("title"):
+            what += f', new title "{title}"'
+        pid = _parent(body)
+        current = str(((page.get("ancestors") or [{}])[-1]).get("id", ""))
+        if pid and pid != current:
+            if pid == page_id:
+                raise WriteRefused("a page can't be its own parent")
+            parent = _existing_page(svc, pid, lookup)
+            if not _under(parent, itself=True) or page_id in [str(a.get("id")) for a in parent.get("ancestors") or []]:
+                raise WriteRefused(f"page {page_id} can move only to below the pages the agent may write under "
+                                   f"({_allowed_list()}), not below itself")
+            out["ancestors"] = [{"id": pid}]
+            what += f', moved below "{parent.get("title", "")}" ({pid})'
+    flow.request.content = json.dumps(out, ensure_ascii=False).encode()
+    flow.request.headers["Content-Type"] = "application/json"
+    return f"Confluence: {what} (allowed below {root})"
+
+
 LOG_FILE = os.environ.get("EGRESS_LOG") or os.path.expanduser("~/.mitmproxy/egress.log")
 log = logging.getLogger("egress")
 
@@ -244,9 +449,18 @@ def requestheaders(flow: http.HTTPFlow) -> None:
         return
     req = flow.request
     allowed = _token_allowed(req)             # first: the header goes, whatever is decided
-    if req.method.upper() not in ALLOWED_METHODS:
+    svc = service_for(req.host, req.path)
+    write = write_kind(req.method.upper(), req.path) if svc and svc["name"] == "confluence" else None
+    if write:
+        reason = _write_refusal(req)
+        if reason:
+            return _block(flow, 400, reason)
+    elif req.method.upper() not in ALLOWED_METHODS:
+        if svc and svc["name"] == "confluence" and WRITE_PARENTS:
+            return _block(flow, 405, f"method {req.method} not allowed here: GET/HEAD, and to write pages only "
+                                     "POST <context path>/rest/api/content and PUT …/rest/api/content/<id>")
         return _block(flow, 405, f"method {req.method} not allowed (GET/HEAD only)")
-    if req.headers.get("content-length", "0") not in ("", "0") or "transfer-encoding" in req.headers:
+    elif req.headers.get("content-length", "0") not in ("", "0") or "transfer-encoding" in req.headers:
         return _block(flow, 400, "request bodies are not allowed")
     if "upgrade" in req.headers:
         return _block(flow, 400, "protocol upgrades (WebSocket) are not allowed")
@@ -260,7 +474,6 @@ def requestheaders(flow: http.HTTPFlow) -> None:
         req.authority = ""                    # inside the TLS connection: "GET /path", not the proxy form
     if UPSTREAM and _matches(req.host, NO_PROXY):
         req.authority = ""                    # direct: send "GET /path", not the proxy form
-    svc = service_for(req.host, req.path)
     if svc:                                   # Jira, Confluence: the proxy logs in, the agent never can
         req.headers.pop("Authorization", None)
         if svc["tls"]:                        # the agent speaks plain HTTP to us; the service gets HTTPS
@@ -269,6 +482,9 @@ def requestheaders(flow: http.HTTPFlow) -> None:
         if svc["auth"]:
             req.headers["Authorization"] = svc["auth"]
         flow.metadata[svc["name"]] = True
+    if write:                                 # checked with its body (request below), then asked
+        flow.metadata["confluence_write"] = write
+        return
     if _matches(req.host, NO_APPROVAL):
         _audit(logging.INFO, f"ALLOW {req.method} {req.pretty_url}")
     elif allowed:
@@ -276,6 +492,22 @@ def requestheaders(flow: http.HTTPFlow) -> None:
     else:
         _audit(logging.INFO, f"ASK {req.method} {req.pretty_url}")
         flow.intercept()                  # waits in the console until you resume (a) or kill (x) it
+
+
+async def request(flow: http.HTTPFlow) -> None:
+    """A Confluence write, its body here now: checked against where the page is, then always asked."""
+    kind = flow.metadata.get("confluence_write")
+    if not kind or flow.response:
+        return
+    try:
+        what = await asyncio.to_thread(check_write, flow, kind)
+    except WriteRefused as e:
+        return _block(flow, 403, f"Confluence write refused: {e}")
+    except Exception as e:                    # Confluence unreachable from here, a bad answer…
+        return _block(flow, 502, f"the proxy couldn't check this Confluence write: {e}")
+    flow.comment = what
+    _audit(logging.INFO, f"ASK WRITE {flow.request.method} {flow.request.pretty_url}: {what}")
+    flow.intercept()                          # always: writes never pass without you
 
 
 def response(flow: http.HTTPFlow) -> None:

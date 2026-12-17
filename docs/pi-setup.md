@@ -402,6 +402,8 @@ On a terminal it also asks, once, for the address and token of your Jira and you
 (§9.4, §9.5): Enter skips one, and it isn't asked again; `pibox init --ask` asks for both again,
 with the current values as defaults. A token is typed hidden, checked from the Mac (`/myself`,
 `/user/current`: "accepts the token" or why not) and saved in `config.yaml`, which only you can read.
+With Confluence set it then asks which pages the agent may write below (ids or page URLs; Enter =
+none, Confluence stays read-only; §9.5): each is looked up from the Mac, so you see its title.
 
 **Why a copy, and not the clone itself:** the agent can write to your projects folder. If the
 sandbox ran from a clone under `~/Projects`, the agent could change the code that holds the key, the
@@ -1454,6 +1456,37 @@ is reachable without approval, and the text is data. When Jira and Confluence sh
 (`corp.example/jira`, `corp.example/wiki`), the longer matching context path decides which token
 a request gets; a request outside both gets none. The commands read the pages the task links.
 
+**Writing below chosen pages.** With `extensions.confluence_write_parents` (page ids; `pibox init`
+asks for them once after Confluence's address, `pibox init --ask` again, and accepts page URLs),
+Pi gets two more tools:
+
+- `confluence_create_page`: a new page below one of those pages or below any page under them; its
+  content in Markdown (headings, lists, tables, code blocks, links), turned into Confluence's format.
+- `confluence_update_page`: replace or append to the content of a page below them, optionally with a
+  new title and a note for the page's history; it reads the page first, so the version is right.
+
+Not the chosen pages themselves: they stay as they are, as does everything outside them. The
+filtering proxy enforces it, not the tools (the agent could send requests of its own with `curl`):
+
+- Only `POST <context path>/rest/api/content` (a new page, with exactly one ancestor: its parent)
+  and `PUT …/rest/api/content/<id>` pass; every other write (delete, move or copy elsewhere,
+  attachments, labels, permissions, version restore, the v2 API) is refused before the token is
+  added.
+- Where a page is, the proxy asks Confluence itself with the token, never the request: the parent
+  of a new page must be a chosen page or below one, a changed page must be below one, and moving it
+  (another ancestor in the request) is allowed only to below them, never below itself.
+- The body is read as strict JSON (a key twice is refused) and rebuilt from the checked fields
+  alone (type, title, content, version, the parent), with the space taken from Confluence: nothing
+  else in the request reaches Confluence.
+- **Every write waits for you** in the proxy's console (§4.6), whatever `egress.no_approval` or
+  `pibox run --allow-search` say; the console shows what it does ("create "Report" below "Agent
+  notes" (123456) in DEV"), and the journal (`egress.log`) keeps it. The tool waits up to 15 minutes.
+
+The token is still yours: Confluence can't limit it to a subtree (its "Add page" permission covers
+a whole space), so the proxy is the boundary. Where you can, give the agent an account of its own
+with access to the space it writes in only. The rules are tested in
+`sandbox/test/test_egress_policy.py`.
+
 ### 9.6 `sandbox/extensions/changes.ts`: what the agent changed, undo, and the project's check
 
 - **Snapshots, outside your repository.** Before each of your prompts the project's files are
@@ -1484,7 +1517,7 @@ a request gets; a request outside both gets none. The commands read the pages th
 
 | Command | What it does |
 |---|---|
-| `init [--ask]` | Install or update the components in `~/.pi-sandbox` from the repository; create `config.yaml`, or rebuild it from the newest template with your values (§6.4, §6.5); asks once for Jira's and Confluence's URL and token, `--ask` again |
+| `init [--ask]` | Install or update the components in `~/.pi-sandbox` from the repository; create `config.yaml`, or rebuild it from the newest template with your values (§6.4, §6.5); asks once for Jira's and Confluence's URL and token and the Confluence pages the agent may write below, `--ask` again |
 | `check` | Prerequisites, `config.yaml`, placeholders, folders (§6.1) |
 | `setup` | Generate every configuration from `config.yaml` (§6.6) |
 | `config` | Print the settings in effect, secrets masked |

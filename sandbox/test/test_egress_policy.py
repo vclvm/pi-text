@@ -150,3 +150,116 @@ def test_writes_to_jira_are_refused_before_the_token_is_added(policy):
     for method in ("POST", "PUT", "DELETE"):
         f = run(mod, flow(method, "http://jira.corp/rest/api/2/issue"))
         assert refused(f) == 405 and "Authorization" not in f.request.headers, method
+
+
+# ------------------------------------------------------------------ writing to Confluence
+
+import asyncio
+import json
+
+WIKI = dict(CONFLUENCE_URL="https://wiki.corp/confluence", CONFLUENCE_TOKEN="c", EGRESS_ALLOW_PRIVATE="wiki.corp",
+            EGRESS_NO_APPROVAL="wiki.corp", CONFLUENCE_WRITE_PARENTS="100, 200")
+CONTENT = "http://wiki.corp/confluence/rest/api/content"
+# The tree as Confluence has it: 100 and 200 are the allowed pages; 300 is elsewhere
+PAGES = {
+    "100": {"id": "100", "type": "page", "title": "Agent notes", "space": {"key": "DEV"}, "ancestors": [{"id": "1"}]},
+    "110": {"id": "110", "type": "page", "title": "Report", "space": {"key": "DEV"}, "ancestors": [{"id": "1"}, {"id": "100"}]},
+    "111": {"id": "111", "type": "page", "title": "Deep", "space": {"key": "DEV"},
+            "ancestors": [{"id": "1"}, {"id": "100"}, {"id": "110"}]},
+    "200": {"id": "200", "type": "page", "title": "Drafts", "space": {"key": "OPS"}, "ancestors": []},
+    "300": {"id": "300", "type": "page", "title": "Architecture", "space": {"key": "DEV"}, "ancestors": [{"id": "1"}]},
+    "301": {"id": "301", "type": "page", "title": "ADR", "space": {"key": "DEV"}, "ancestors": [{"id": "1"}, {"id": "300"}]},
+}
+
+
+def lookup(svc, page_id):
+    assert svc["name"] == "confluence"
+    return PAGES.get(page_id)
+
+
+def page(title="New", parent=None, version=None, **extra):
+    body = {"type": "page", "title": title, "body": {"storage": {"value": "<p>x</p>", "representation": "storage"}}}
+    if parent:
+        body["ancestors"] = [{"id": parent}]
+    if version:
+        body["version"] = {"number": version}
+    return json.dumps(body | extra).encode()
+
+
+def write(mod, method, url, content, headers=None):
+    """The flow after both hooks, as mitmproxy runs them (requestheaders, then request with the body)."""
+    f = flow(method, url, {"Content-Type": "application/json", **(headers or {})}, content)
+    mod.requestheaders(f)
+    if not f.response:
+        mod._lookup = lookup
+        asyncio.run(mod.request(f))
+    return f
+
+
+def test_without_write_parents_confluence_stays_read_only(policy):
+    mod = policy(**{k: v for k, v in WIKI.items() if k != "CONFLUENCE_WRITE_PARENTS"})
+    f = write(mod, "POST", CONTENT, page(parent="100"))
+    assert refused(f) == 405 and "Authorization" not in f.request.headers
+
+
+def test_a_new_page_below_an_allowed_one_waits_for_approval(policy):
+    mod = policy(**WIKI)
+    for parent in ("100", "110", "111", "200"):
+        f = write(mod, "POST", CONTENT, page(parent=parent, space={"key": "OTHER"}, status="draft"))
+        assert refused(f) is None and f.intercepted, parent     # always asked, though wiki.corp needs no approval
+        assert f.request.headers["Authorization"] == "Bearer c"
+        sent = json.loads(f.request.content)
+        assert sent["ancestors"] == [{"id": parent}] and sent["space"]["key"] == PAGES[parent]["space"]["key"]
+        assert "status" not in sent                              # only the checked fields go on
+        assert "Confluence: create" in f.comment
+
+
+def test_a_new_page_elsewhere_is_refused(policy):
+    mod = policy(**WIKI)
+    for content in (page(parent="300"), page(parent="301"), page(parent="1"), page(parent="999"), page(),
+                    page(parent="110", type="blogpost"), page(parent="110", ancestors=[{"id": "110"}, {"id": "300"}])):
+        f = write(mod, "POST", CONTENT, content)
+        assert refused(f) == 403 and not f.intercepted, content
+
+
+def test_the_body_is_read_strictly(policy):
+    mod = policy(**WIKI)
+    twice = b'{"type":"page","title":"a","ancestors":[{"id":"110"}],"ancestors":[{"id":"300"}],' \
+            b'"body":{"storage":{"value":"x","representation":"storage"}}}'
+    assert refused(write(mod, "POST", CONTENT, twice)) == 403
+    assert refused(write(mod, "POST", CONTENT, b"not json")) == 403
+    assert refused(write(mod, "POST", CONTENT, page(parent="110"), {"Content-Type": "text/plain"})) == 400
+    assert refused(write(mod, "POST", CONTENT, page(parent="110"), {"Content-Encoding": "gzip"})) == 400
+    big = flow("POST", CONTENT, {"Content-Type": "application/json", "Content-Length": "5000000"})
+    mod.requestheaders(big)
+    assert refused(big) == 400
+
+
+def test_changing_a_page_below_an_allowed_one(policy):
+    mod = policy(**WIKI)
+    f = write(mod, "PUT", CONTENT + "/111", page("Deep v2", version=4))
+    assert refused(f) is None and f.intercepted
+    sent = json.loads(f.request.content)
+    assert sent["id"] == "111" and sent["version"] == {"number": 4} and "ancestors" not in sent
+    moved = write(mod, "PUT", CONTENT + "/111", page("Deep", parent="200", version=4))
+    assert refused(moved) is None and json.loads(moved.request.content)["ancestors"] == [{"id": "200"}]
+
+
+def test_the_allowed_pages_themselves_and_others_stay_untouched(policy):
+    mod = policy(**WIKI)
+    for url, content in ((CONTENT + "/100", page(version=2)),           # an allowed page itself
+                         (CONTENT + "/301", page(version=2)),           # elsewhere
+                         (CONTENT + "/111", page(parent="300", version=4)),  # moved out
+                         (CONTENT + "/110", page(parent="111", version=4)),  # below itself
+                         (CONTENT + "/111", page())):                   # no version
+        assert refused(write(mod, "PUT", url, content)) == 403, url
+
+
+def test_every_other_write_to_confluence_is_refused(policy):
+    mod = policy(**WIKI)
+    for method, url in (("DELETE", CONTENT + "/111"), ("POST", CONTENT + "/111/child/attachment"),
+                        ("POST", CONTENT + "/111/copy"), ("PUT", CONTENT + "/111/move/append/200"),
+                        ("POST", CONTENT + "?status=draft"), ("PUT", CONTENT + "/111?x=1"),
+                        ("POST", "http://wiki.corp/confluence/api/v2/pages"), ("POST", CONTENT + "/blueprint/instance/1")):
+        f = write(mod, method, url, page(parent="110"))
+        assert refused(f) in (403, 405) and "Authorization" not in f.request.headers, (method, url)

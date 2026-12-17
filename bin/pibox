@@ -516,7 +516,7 @@ ask_services() {
       confluence) label=Confluence example="https://wiki.corp, https://you.atlassian.net/wiki" endpoint=/rest/api/user/current ;;
     esac
     print -r -- ""
-    print -r -- "$label for the agent, read-only (the proxy lets only GET through and keeps the token)."
+    print -r -- "$label for the agent, read-only (the proxy lets only GET through and keeps the token)${${name:#confluence}:+.}${${(M)name:#confluence}:+;"$'\n'"pages it may write below, if any, come after this.}"
     while true; do
       keep="Enter = none"; [[ -n "$url" ]] && keep="Enter = keep $url, - = none"
       in=""; read -r "in?$label URL, e.g. $example ($keep): " || in=""
@@ -539,10 +539,8 @@ ask_services() {
       if [[ -n "$tok" ]] && have curl; then      # from this Mac, through its proxy if there is one
         mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
         np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
-        auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
         err=$(mktemp)
-        code=$(curl -sS -o /dev/null -m 15 -w '%{http_code}' ${=mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
-          -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url$endpoint" 2>"$err") || true
+        code=$(mac_get "$url$endpoint" "$tok" /dev/null 2>"$err") || true
         why=$(<"$err"); rm -f "$err"; why=${why#curl: }
         case $code in
           200)     print -r -- "  $label accepts the token" ;;
@@ -559,6 +557,83 @@ ask_services() {
     chmod 600 "$CONFIG"
     print -r -- "  saved in $CONFIG: extensions.${name}_url${tok:+, extensions.${name}_token}"
   done
+  ask_write_parents "$again"
+}
+
+# mac_get <url> <token> <file for the body>: a GET from this Mac, through its proxy if there is one
+# (directly for network.upstream_no_proxy), with the token; prints the HTTP status (000: no answer)
+mac_get() {
+  local url=$1 tok=$2 out=$3 mac np auth
+  mac=$(yq '.network.mac_proxy_port // ""' "$CONFIG")
+  np=$(yq '.network.upstream_no_proxy // [] | map(sub("^[*]?[.]"; "")) | join(",")' "$CONFIG" 2>/dev/null) || np=""
+  auth="Bearer $tok"; [[ "$tok" == *:* ]] && auth="Basic $(print -rn -- "$tok" | base64 | tr -d '\n')"
+  curl -sS -o "$out" -m 15 -w '%{http_code}' ${=mac:+-x http://127.0.0.1:$mac} --noproxy "$np" \
+    -H @<(print -r -- "Authorization: $auth") -H 'Accept: application/json' "$url"
+}
+
+# page_id <id or URL>: the Confluence page id in it (123456, …/pages/123456/…, ?pageId=123456)
+page_id() {
+  local w=$1; local -a match
+  if [[ "$w" == <-> ]]; then print -r -- "$w"; return 0; fi
+  if [[ "$w" =~ '[?&]pageId=([0-9]+)' || "$w" =~ '/pages/([0-9]+)(/|$)' ]]; then print -r -- "$match[1]"; return 0; fi
+  return 1
+}
+
+# The Confluence pages the agent may write below (extensions.confluence_write_parents), asked once
+# when Confluence is set (a "none" is remembered in .asked; --ask asks again). Each page is looked up
+# from this Mac, so you see its title; the proxy checks every write against them.
+ask_write_parents() {
+  local again=$1 asked="$SB/.asked" url tok cur in w id bad keep body code title list
+  local -a ids
+  [[ -t 0 && -t 1 ]] || return 0
+  url=$(yq '.extensions.confluence_url // ""' "$CONFIG"); tok=$(yq '.extensions.confluence_token // ""' "$CONFIG")
+  [[ -n "$url" ]] || return 0
+  cur=$(yq '.extensions.confluence_write_parents // [] | map(tostring) | join(",")' "$CONFIG")
+  if [[ -z "$again" ]]; then
+    [[ -n "$cur" ]] && return 0
+    [[ -f "$asked" ]] && grep -qx confluence-write "$asked" && return 0
+  fi
+  print -r -- ""
+  print -r -- "Confluence pages the agent may write below: it creates pages under them and changes those pages"
+  print -r -- "(at any depth; the pages themselves stay as they are). The proxy checks every write and waits for"
+  print -r -- "your approval in its console; everything else in Confluence stays read-only."
+  while true; do
+    keep="Enter = none, read-only"; [[ -n "$cur" ]] && keep="Enter = keep ${cur//,/, }, - = none"
+    in=""; read -r "in?Page ids or page URLs, separated by spaces ($keep): " || in=""
+    if [[ -z "$in" ]]; then ids=(${(s:,:)cur}); break; fi
+    if [[ "$in" == - ]]; then ids=(); break; fi
+    ids=() bad=""
+    for w in ${=${in//,/ }}; do
+      id=$(page_id "$w") || { bad=$w; break }
+      ids+=("$id")
+    done
+    [[ -z "$bad" ]] && break
+    print -r -- "  '$bad' is not a page id or a page URL with one (…/pages/123456/…, …?pageId=123456)"
+    print -r -- "  (a short link /x/… has none: open it and copy the address, or use Page information)"
+  done
+  ids=(${(u)ids})
+  if (( $#ids )) && have curl; then
+    body=$(mktemp)
+    for id in $ids; do
+      code=$(mac_get "$url/rest/api/content/$id?expand=space" "$tok" "$body" 2>/dev/null) || true
+      title=""; [[ "$code" == 200 ]] && title=$(yq -p json '.title + " (space " + .space.key + ")"' "$body" 2>/dev/null) || true
+      case $code in
+        200) print -r -- "  $id: $title" ;;
+        404) warn "page $id doesn't exist, or the token may not see it: kept; check it, then pibox init --ask" ;;
+        *)   print -r -- "  $id: not checked (HTTP ${code:-000}: no answer from this Mac? the VPN?)" ;;
+      esac
+    done
+    rm -f "$body"
+  fi
+  list=${(j:,:)ids}
+  (umask 077; L="$list" yq -i '.extensions.confluence_write_parents = (strenv(L) | split(",") | map(select(. != "")))' "$CONFIG")
+  chmod 600 "$CONFIG"
+  if (( $#ids )); then
+    print -r -- "  saved in $CONFIG: extensions.confluence_write_parents (${(j:, :)ids}); pibox setup and pibox up apply it"
+  else
+    grep -qx confluence-write "$asked" 2>/dev/null || print -r -- confluence-write >>"$asked"
+    print -r -- "  Confluence stays read-only (pibox init --ask asks again)"
+  fi
 }
 
 # config.yaml is rebuilt from the newest template on every init, so new settings and their explanations
@@ -849,6 +924,7 @@ typeset -A SETTING=(
   extensions.searxng WEB_SEARCH_SEARXNG          extensions.fetch_max_chars WEB_FETCH_MAX_CHARS
   extensions.jira_url JIRA_URL                   extensions.jira_token JIRA_TOKEN
   extensions.confluence_url CONFLUENCE_URL       extensions.confluence_token CONFLUENCE_TOKEN
+  extensions.confluence_write_parents CONFLUENCE_WRITE_PARENTS
   repository.apt_sources APT_SOURCES_FILE
   repository.maven_settings MAVEN_SETTINGS_FILE  repository.npmrc NPMRC_FILE
   repository.docker_daemon DOCKER_DAEMON_FILE    repository.pip_conf PIP_CONF_FILE
@@ -888,7 +964,7 @@ load_config() {                             # defaults, then config.yaml on top
   BRIDGE_PORT=8789 PROXY_PORT=8080 SANDBOX_SUBNET=172.30.0.0/24 MAC_PROXY_PORT="" UPSTREAM_NO_PROXY=""
   EGRESS_ALLOW_PRIVATE="" EGRESS_NO_APPROVAL="" EGRESS_ALLOW_ONLY="" EGRESS_DENY="" EGRESS_PORTS=80,443
   PI_BASH_APPROVAL=risky PI_BASH_TIMEOUT=600 PI_MEMORY_CHARS=20000 PI_WEB_PLAIN_HTTP=1 WEB_SEARCH_SEARXNG="" WEB_FETCH_MAX_CHARS=20000
-  JIRA_URL="" JIRA_TOKEN="" CONFLUENCE_URL="" CONFLUENCE_TOKEN=""
+  JIRA_URL="" JIRA_TOKEN="" CONFLUENCE_URL="" CONFLUENCE_TOKEN="" CONFLUENCE_WRITE_PARENTS=""
   APT_SOURCES_FILE=""
   # Taken from your files by pibox setup: npm's and pip's index (also for building the images), the
   # Maven wrapper's repository and login.
@@ -946,7 +1022,7 @@ load_config() {                             # defaults, then config.yaml on top
       continue
     fi
     [[ "${CFG_TAG[$key]}" != '!!map' ]] || { bad $key "must be a value, not a section"; continue }
-    if [[ "${CFG_TAG[$key]}" == '!!seq' && "${CHECK[$key]:-}" != (hosts|ports|list) ]]; then
+    if [[ "${CFG_TAG[$key]}" == '!!seq' && "${CHECK[$key]:-}" != (hosts|ports|list|pageids) ]]; then
       bad $key "must be a single value, not a list"; continue
     fi
     [[ -n "$val" ]] || continue                                       # empty = the default
@@ -1046,6 +1122,7 @@ typeset -A CHECK=(
   extensions.bash_timeout int           extensions.memory_chars int
   extensions.searxng url                extensions.fetch_max_chars int
   extensions.jira_url url               extensions.confluence_url url
+  extensions.confluence_write_parents pageids
   repository.apt_sources file           repository.maven_settings file        repository.npmrc file
   repository.docker_daemon file         repository.pip_conf file             repository.docker_config file
   pi.apt_packages list                  pi.java_default 'one of:17 21 25'     pi.memory size
@@ -1060,6 +1137,9 @@ check_value() {                             # check_value <setting> <kind> <valu
   local key=$1 kind=$2 v=$3 h; local -a items
   case "$kind" in
     port)    [[ "$v" == <1-65535> ]] || { bad $key "must be a port number (1-65535), not '$v'"; return 1 } ;;
+    pageids) for h in ${(s:,:)v}; do
+               [[ "$h" == <-> ]] || { bad $key "'$h' is not a page id (the digits in …/pages/123456/… or ?pageId=123456)"; return 1 }
+             done ;;
     ports)   for h in ${(s:,:)v}; do [[ "$h" == <1-65535> ]] || { bad $key "'$h' is not a port number (1-65535)"; return 1 }; done ;;
     int)     [[ "$v" == <-> && "$v" != 0 ]] || { bad $key "must be a whole number above 0, not '$v'"; return 1 } ;;
     number)  [[ "$v" =~ '^[0-9]+(\.[0-9]+)?$' && "$v" != 0 ]] || { bad $key "must be a number above 0 (e.g. 4 or 2.5), not '$v'"; return 1 } ;;
@@ -1205,6 +1285,10 @@ cmd_setup() {
   repo_hosts "$SB/generated/c"
   service_host jira "$JIRA_URL" "$JIRA_TOKEN"
   service_host confluence "$CONFLUENCE_URL" "$CONFLUENCE_TOKEN"
+  if [[ -n "$CONFLUENCE_URL" && -n "$CONFLUENCE_WRITE_PARENTS" ]]; then
+    print -r -- "confluence: the agent may create and change pages below ${CONFLUENCE_WRITE_PARENTS//,/, } (each write approved in the proxy's console)"
+    [[ -n "$CONFLUENCE_TOKEN" ]] || warn "extensions.confluence_write_parents without a confluence_token: Confluence won't let an anonymous user write"
+  fi
   client_docker_config
   dns_hosts
   for v in ${(ou)SETTING} EGRESS_TUNNEL NPM_REGISTRY MVNW_REPOURL MVNW_USERNAME MVNW_PASSWORD UPSTREAM_PROXY SANDBOX_PROXY_IP DIND_RUNTIME DIND_PRIVILEGED PI_DOCKER_HOST COMPOSE_PROFILES; do

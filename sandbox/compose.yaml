@@ -86,6 +86,7 @@ services:
       JIRA_TOKEN: ${JIRA_TOKEN:-}
       CONFLUENCE_URL: ${CONFLUENCE_URL:-}
       CONFLUENCE_TOKEN: ${CONFLUENCE_TOKEN:-}
+      CONFLUENCE_WRITE_PARENTS: ${CONFLUENCE_WRITE_PARENTS:-}   # pages the agent may write below (checked here)
       # With an upstream proxy: a second listener through which tunnels to upstream_no_proxy hosts
       # connect directly (upstream mode can't); only loopback connections skip the policy there
       EGRESS_DIRECT_PORT: "18099"
@@ -183,6 +184,7 @@ services:
       WEB_FETCH_MAX_CHARS: ${WEB_FETCH_MAX_CHARS:-20000}
       PI_JIRA_URL: ${JIRA_URL:-}                   # jira.ts: the jira_issue tool; the token stays in the proxy
       PI_CONFLUENCE_URL: ${CONFLUENCE_URL:-}       # confluence.ts: confluence_search, confluence_page; the same
+      PI_CONFLUENCE_WRITE_PARENTS: ${CONFLUENCE_WRITE_PARENTS:-}   # confluence.ts: the write tools (the proxy enforces it)
       # Folders the file tools may touch (sandbox-guard.ts):
       PI_SANDBOX_ROOTS: ${PROJECTS_DIR}:${VAULT_DIR:?run pibox setup, it generates .env from config.yaml}:${NOTES_DIR:?run pibox setup, it generates .env from config.yaml}
       # Notes, tasks and reports, outside the repositories (project-context.ts); pibox run sets

@@ -218,8 +218,15 @@ extensions:
   confluence_url: ""
   # Your Confluence token, like jira_token: a personal access token (Server / Data Center, Bearer)
   # or "email:api-token" (Cloud, Basic). Only the proxy has it; only GET passes, so nothing can be
-  # changed. `pibox init` asks for both once
+  # changed, unless confluence_write_parents names pages. `pibox init` asks for both once
   confluence_token: ""
+  # Confluence pages below which the agent may create pages and change them (their ids, e.g.
+  # ["123456", "789012"]; a page's id is in its URL, …/pages/123456/… or ?pageId=123456): the tools
+  # confluence_create_page and confluence_update_page. Their child pages at any depth, not those pages
+  # themselves. The proxy checks where every page is (asking Confluence itself), refuses every other
+  # write (delete, move elsewhere, attachments, permissions…) and waits for your approval of each
+  # write in its console. [] = Confluence stays read-only. `pibox init` asks once (--ask: again)
+  confluence_write_parents: []
 
 # ===================================================================================== repository
 # Where the agent downloads its dependencies from (Artifactory, Nexus…): the configuration files

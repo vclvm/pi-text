@@ -275,13 +275,19 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         ok = self.headers.get("Authorization") in ("Bearer good", "Basic bWVAeDpnb29k")
         sys.stdout.write(("proxy " if self.path.startswith("http://") else "direct ") + self.path + "\n"); sys.stdout.flush()
+        if ok and "/rest/api/content/" in self.path:     # Confluence: page 123 exists, no other
+            found = "/rest/api/content/123?" in self.path
+            self.send_response(200 if found else 404); self.end_headers()
+            if found:
+                self.wfile.write(b'{"id": "123", "title": "Agent notes", "space": {"key": "DEV"}}')
+            return
         self.send_response(200 if ok else 401); self.end_headers()
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
 SERVER=$!
 for i in {1..50}; do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
-functions_of ask_services >"$TMP/ask.zsh"
+functions_of ask_services ask_write_parents mac_get page_id >"$TMP/ask.zsh"
 sed -i.bak 's/^  \[\[ -t 0 && -t 1 \]\] || return 0$/  :/' "$TMP/ask.zsh"
 ask() {   # ask <home> <mac proxy port> <no proxy yaml> <answers…>: output in OUT
   local h=$1 mac=$2 np=$3; shift 3
@@ -310,6 +316,23 @@ ask $h "" "[]" "http://127.0.0.1:1/x" "good" ""
 check "no answer: curl's reason" contains "$OUT" "curl: (7)"
 ask $h "" "[]" "" "" "-"
 check "Enter keeps, - removes" same "$(yq '.extensions.jira_url' "$h/.pi-sandbox/config.yaml")" "http://127.0.0.1:1/x"
+
+t "init --ask asks for the Confluence pages the agent may write below, looks each up, saves their ids"
+h=$(home pages)
+ask $h "" "[]" "" "http://127.0.0.1:$PORT/wiki" "good" "abc" "123 http://127.0.0.1:$PORT/wiki/pages/viewpage.action?pageId=777,123"
+check "succeeds: $OUT" same $RC 0
+check "a word that is no page is asked again" contains "$OUT" "'abc' is not a page id"
+check "its title from Confluence" contains "$OUT" "123: Agent notes (space DEV)"
+check "an unknown page is told" contains "$OUT" "page 777 doesn't exist"
+check "saved, each once" same "$(yq -o json -I0 '.extensions.confluence_write_parents' "$h/.pi-sandbox/config.yaml")" '["123","777"]'
+check "the config is valid for pibox" same "$(yq '.extensions.confluence_write_parents | tag' "$h/.pi-sandbox/config.yaml")" '!!seq'
+ask $h "" "[]" "" "" "" ""
+check "Enter keeps them" same "$(yq -o json -I0 '.extensions.confluence_write_parents' "$h/.pi-sandbox/config.yaml")" '["123","777"]'
+ask $h "" "[]" "" "" "" "-"
+check "- makes Confluence read-only again" same "$(yq -o json -I0 '.extensions.confluence_write_parents' "$h/.pi-sandbox/config.yaml")" '[]'
+check "remembered as asked" contains "$(<"$h/.pi-sandbox/.asked")" "confluence-write"
+OUT=$(HOME=$h zsh -c "setopt err_exit no_unset pipe_fail; SB=\$HOME/.pi-sandbox; CONFIG=\$SB/config.yaml; source $TMP/ask.zsh; ask_write_parents ''" </dev/null 2>&1)
+check "not asked again without --ask" lacks "$OUT" "Page ids"
 
 # ------------------------------------------------------------------------------------------ done
 print

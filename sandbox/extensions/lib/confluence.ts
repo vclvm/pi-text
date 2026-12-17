@@ -165,3 +165,114 @@ export function failure(status: number, body: string, what: string, host = "Conf
   if (status === 400) return `Confluence refused the query (${what}): ${body.trim().slice(0, 300)}`;
   return `HTTP ${status}: ${body.trim().slice(0, 300)}`;
 }
+
+// ------------------------------------------------------------------ writing (extensions.confluence_write_parents)
+
+/** The pages the agent may write below, from PI_CONFLUENCE_WRITE_PARENTS ("123,456"). */
+export const writeParents = (env: string | undefined) => (env ?? "").split(/[,\s]+/).filter((p) => /^\d+$/.test(p));
+
+/** The allowed page a page is below (or is, with itself), or null: the proxy checks the same. */
+export function allowedRoot(page: any, parents: string[], itself: boolean): string | null {
+  const chain = [...(page?.ancestors ?? []).map((a: any) => String(a.id)), ...(itself ? [String(page?.id)] : [])];
+  return [...chain].reverse().find((id) => parents.includes(id)) ?? null;
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escAttr = (s: string) => esc(s).replace(/"/g, "&quot;");
+
+/** Inline Markdown: `code`, **bold**, *italic*, [text](url). */
+export function inlineToStorage(text: string): string {
+  return text.split(/(`[^`]+`)/).map((part) => {
+    if (/^`[^`]+`$/.test(part)) return `<code>${esc(part.slice(1, -1))}</code>`;
+    return esc(part)
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, href) => `<a href="${escAttr(href.replace(/&amp;/g, "&"))}">${t}</a>`)
+      .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
+      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
+      .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?![_\w])/g, "$1<em>$2</em>");
+  }).join("");
+}
+
+const cdata = (s: string) => `<![CDATA[${s.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
+const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const cells = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+
+/** Markdown as Confluence's storage format: headings, paragraphs, lists (nested), code blocks (the
+ *  code macro), tables, quotes, rules, and the inline forms above. */
+export function markdownToStorage(md: string): string {
+  const lines = md.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)\s*$/);
+    if (fence) {
+      const body: string[] = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
+      i++;
+      out.push(`<ac:structured-macro ac:name="code">${fence[2] ? `<ac:parameter ac:name="language">${esc(fence[2])}</ac:parameter>` : ""}` +
+        `<ac:plain-text-body>${cdata(body.join("\n"))}</ac:plain-text-body></ac:structured-macro>`);
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (heading) { out.push(`<h${heading[1].length}>${inlineToStorage(heading[2])}</h${heading[1].length}>`); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push("<hr />"); i++; continue; }
+    if (line.trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")) {
+      const head = cells(line);
+      const rows: string[][] = [];
+      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) rows.push(cells(lines[i]));
+      out.push(`<table><tbody><tr>${head.map((c) => `<th>${inlineToStorage(c)}</th>`).join("")}</tr>` +
+        rows.map((r) => `<tr>${r.map((c) => `<td>${inlineToStorage(c)}</td>`).join("")}</tr>`).join("") + "</tbody></table>");
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const quote: string[] = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ""));
+      out.push(`<blockquote>${markdownToStorage(quote.join("\n"))}</blockquote>`);
+      continue;
+    }
+    if (ITEM.test(line)) {
+      const stack: { indent: number; tag: string }[] = [];
+      let html = "";
+      while (i < lines.length) {
+        const m = lines[i].match(ITEM);
+        if (m) {
+          const indent = m[1].replace(/\t/g, "    ").length, tag = /\d/.test(m[2]) ? "ol" : "ul";
+          while (stack.length && stack[stack.length - 1].indent > indent) html += `</li></${stack.pop()!.tag}>`;
+          const top = stack[stack.length - 1];
+          if (top && top.indent === indent && top.tag !== tag) { html += `</li></${stack.pop()!.tag}>`; }
+          const same = stack[stack.length - 1];
+          if (same && same.indent === indent) html += "</li><li>";
+          else { stack.push({ indent, tag }); html += `<${tag}><li>`; }
+          html += inlineToStorage(m[3].trim());
+          i++;
+        } else if (lines[i].trim() && /^\s+/.test(lines[i])) {
+          html += " " + inlineToStorage(lines[i].trim()); i++;
+        } else if (!lines[i].trim() && ITEM.test(lines[i + 1] ?? "")) {
+          i++;
+        } else break;
+      }
+      while (stack.length) html += `</li></${stack.pop()!.tag}>`;
+      out.push(html);
+      continue;
+    }
+    const para: string[] = [];
+    for (; i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|\s*>)/.test(lines[i])
+      && !(lines[i].trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")); i++) para.push(lines[i].trim());
+    if (!para.length) { para.push(line.trim()); i++; }
+    out.push(`<p>${para.map(inlineToStorage).join("<br />")}</p>`);
+  }
+  return out.join("");
+}
+
+/** The body of POST /rest/api/content: a new page below parentId. The proxy sets the space itself. */
+export const createBody = (parentId: string, title: string, storage: string) => ({
+  type: "page", title, ancestors: [{ id: parentId }], body: { storage: { value: storage, representation: "storage" } },
+});
+
+/** The body of PUT /rest/api/content/<id>: the page's next version. */
+export const updateBody = (page: any, title: string, storage: string, message?: string) => ({
+  id: String(page.id), type: "page", title,
+  version: { number: Number(page.version?.number ?? 0) + 1, ...(message ? { message } : {}) },
+  body: { storage: { value: storage, representation: "storage" } },
+});
