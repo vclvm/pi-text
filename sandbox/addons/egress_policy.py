@@ -31,8 +31,9 @@ A plain request with "X-Pibox-Https: 1" (the agent's web tools, for an https:// 
                         Only GET/HEAD pass here, so neither can be changed with these tokens, and
                         on their hosts only their REST API (<context path>/rest/api/…, Jira's
                         /rest/agile/… too): old web actions (/secure/…Action.jspa) can't be reached.
-  CONFLUENCE_WRITE_PARENTS  ids of Confluence pages under which the agent may create and change pages
-                        (see "Writing to Confluence" below). Empty: Confluence stays read-only.
+  CONFLUENCE_WRITE_PARENTS  ids of Confluence pages under which the agent may create and change pages,
+                        and whose own content it may change (see "Writing to Confluence" below).
+                        Empty: Confluence stays read-only.
 """
 import asyncio
 import base64
@@ -121,10 +122,10 @@ def service_refusal(host: str, path: str, services: list = SERVICES) -> str | No
 
 
 # ------------------------------------------------------------------ writing to Confluence
-# With CONFLUENCE_WRITE_PARENTS, two writes pass, and only below those pages (their descendants, not
-# the pages themselves):
-#   POST <ctx>/rest/api/content        a new page, its one ancestor (the parent) below them
-#   PUT  <ctx>/rest/api/content/<id>   a page below them; moved (another ancestor) only to below them
+# With CONFLUENCE_WRITE_PARENTS, two writes pass, and only in those pages' subtrees:
+#   POST <ctx>/rest/api/content        a new page, its one ancestor (the parent) one of them or below
+#   PUT  <ctx>/rest/api/content/<id>   a page below them, moved (another ancestor) only to below them;
+#                                      or one of those pages itself: its content only, same title, same place
 # Where a page is, the proxy asks Confluence itself (with the token), never the request. The body is
 # read as strict JSON (no duplicate keys) and what goes on is rebuilt from the checked fields alone,
 # so Confluence can't read anything else in it (space, status, restrictions…). Every other write
@@ -286,9 +287,18 @@ def check_write(flow: http.HTTPFlow, kind: str, lookup=None, services: list = SE
         page_id = flow.request.path.rsplit("/", 1)[1]
         page = _existing_page(svc, page_id, lookup)
         root = _under(page, itself=False)
+        chosen = not root and page_id in WRITE_PARENTS    # one of those pages itself: its content only
+        if chosen:
+            root = page_id
         if not root:
-            raise WriteRefused(f'page {page_id} ("{page.get("title", "")}") is not below the pages the agent may '
-                               f"write under ({_allowed_list()}); those pages themselves can't be changed")
+            raise WriteRefused(f'page {page_id} ("{page.get("title", "")}") is not one of, or below, the pages '
+                               f"the agent may write under ({_allowed_list()})")
+        current = str(((page.get("ancestors") or [{}])[-1]).get("id", ""))
+        if chosen and title != page.get("title"):
+            raise WriteRefused(f'page {page_id} is one of the pages the agent may write under: only its content '
+                               f'can change, not its title ("{page.get("title", "")}")')
+        if chosen and _parent(body) not in (None, current):
+            raise WriteRefused(f"page {page_id} is one of the pages the agent may write under: it can't move")
         version = body.get("version")
         number = version.get("number") if isinstance(version, dict) else None
         if not isinstance(number, int) or isinstance(number, bool) or number < 2:
@@ -301,7 +311,6 @@ def check_write(flow: http.HTTPFlow, kind: str, lookup=None, services: list = SE
         if title != page.get("title"):
             what += f', new title "{title}"'
         pid = _parent(body)
-        current = str(((page.get("ancestors") or [{}])[-1]).get("id", ""))
         if pid and pid != current:
             if pid == page_id:
                 raise WriteRefused("a page can't be its own parent")

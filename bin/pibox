@@ -595,8 +595,9 @@ ask_write_parents() {
   fi
   print -r -- ""
   print -r -- "Confluence pages the agent may write below: it creates pages under them and changes those pages"
-  print -r -- "(at any depth; the pages themselves stay as they are). The proxy checks every write and waits for"
-  print -r -- "your approval in its console; everything else in Confluence stays read-only."
+  print -r -- "(at any depth), and changes the content of the pages themselves (not their title or place; it can't"
+  print -r -- "delete them or add pages next to them). The proxy checks every write and waits for your approval"
+  print -r -- "in its console; everything else in Confluence stays read-only."
   while true; do
     keep="Enter = none, read-only"; [[ -n "$cur" ]] && keep="Enter = keep ${cur//,/, }, - = none"
     in=""; read -r "in?Page ids or page URLs, separated by spaces ($keep): " || in=""

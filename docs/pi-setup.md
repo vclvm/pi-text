@@ -1463,18 +1463,21 @@ Pi gets two more tools:
 - `confluence_create_page`: a new page below one of those pages or below any page under them; its
   content in Markdown (headings, lists, tables, code blocks, links), turned into Confluence's format.
 - `confluence_update_page`: replace or append to the content of a page below them, optionally with a
-  new title and a note for the page's history; it reads the page first, so the version is right.
+  new title and a note for the page's history; it reads the page first, so the version is right. Of
+  the chosen pages themselves only the content: the same title, the same place.
 
-Not the chosen pages themselves: they stay as they are, as does everything outside them. The
-filtering proxy enforces it, not the tools (the agent could send requests of its own with `curl`):
+The chosen pages can't be deleted, renamed or moved, nothing can be created next to them, and
+everything outside them stays as it is. The filtering proxy enforces it, not the tools (the agent
+could send requests of its own with `curl`):
 
 - Only `POST <context path>/rest/api/content` (a new page, with exactly one ancestor: its parent)
   and `PUT …/rest/api/content/<id>` pass; every other write (delete, move or copy elsewhere,
   attachments, labels, permissions, version restore, the v2 API) is refused before the token is
   added.
 - Where a page is, the proxy asks Confluence itself with the token, never the request: the parent
-  of a new page must be a chosen page or below one, a changed page must be below one, and moving it
-  (another ancestor in the request) is allowed only to below them, never below itself.
+  of a new page must be a chosen page or below one, a changed page must be one or below one, and
+  moving a page below them (another ancestor in the request) is allowed only to below them, never
+  below itself; a chosen page itself keeps its title and its parent.
 - The body is read as strict JSON (a key twice is refused) and rebuilt from the checked fields
   alone (type, title, content, version, the parent), with the space taken from Confluence: nothing
   else in the request reaches Confluence.

@@ -245,10 +245,25 @@ def test_changing_a_page_below_an_allowed_one(policy):
     assert refused(moved) is None and json.loads(moved.request.content)["ancestors"] == [{"id": "200"}]
 
 
-def test_the_allowed_pages_themselves_and_others_stay_untouched(policy):
+def test_the_allowed_pages_themselves_only_their_content(policy):
     mod = policy(**WIKI)
-    for url, content in ((CONTENT + "/100", page(version=2)),           # an allowed page itself
-                         (CONTENT + "/301", page(version=2)),           # elsewhere
+    f = write(mod, "PUT", CONTENT + "/100", page("Agent notes", version=2))
+    assert refused(f) is None and f.intercepted
+    sent = json.loads(f.request.content)
+    assert sent["id"] == "100" and sent["title"] == "Agent notes" and "ancestors" not in sent
+    kept = write(mod, "PUT", CONTENT + "/100", page("Agent notes", parent="1", version=2))   # its parent as it is
+    assert refused(kept) is None and "ancestors" not in json.loads(kept.request.content)
+    for content in (page("Renamed", version=2),                         # another title
+                    page("Agent notes", parent="300", version=2),       # moved
+                    page("Agent notes")):                               # no version
+        assert refused(write(mod, "PUT", CONTENT + "/100", content)) == 403, content
+    assert refused(write(mod, "POST", CONTENT, page(parent="1"))) == 403    # nothing next to them
+    assert refused(write(mod, "DELETE", CONTENT + "/100", b"")) == 405
+
+
+def test_others_stay_untouched(policy):
+    mod = policy(**WIKI)
+    for url, content in ((CONTENT + "/301", page(version=2)),           # elsewhere
                          (CONTENT + "/111", page(parent="300", version=4)),  # moved out
                          (CONTENT + "/110", page(parent="111", version=4)),  # below itself
                          (CONTENT + "/111", page())):                   # no version

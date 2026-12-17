@@ -109,7 +109,8 @@ export default function (pi: ExtensionAPI) {
   });
 
   if (!PARENTS.length) return;
-  const where = `below the Confluence pages ${PARENTS.join(", ")} (and their child pages, at any depth; not those pages themselves)`;
+  const where = `below the Confluence pages ${PARENTS.join(", ")} (their child pages, at any depth)`;
+  const own = `the pages ${PARENTS.join(", ")} themselves: their content only (no new title, no move)`;
   const link = (page: any) => (page?._links?.webui ? ` ${webBase(CONFLUENCE)}${page._links.webui}` : "");
 
   async function pageById(input: string, signal?: AbortSignal): Promise<any> {
@@ -146,9 +147,10 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "confluence_update_page",
     label: "Confluence: change a page",
-    description: `Change a Confluence page ${where}: replace its content, or append to it, optionally with a new title. ` +
+    description: `Change a Confluence page ${where}, or ${own}: replace its content, or append to it, ` +
+      "optionally with a new title (pages below them only). " +
       "Content in Markdown. Read the page with confluence_page first. The user approves each write in the sandbox's proxy.",
-    promptSnippet: `Change a Confluence page ${where} (each write approved by the user)`,
+    promptSnippet: `Change a Confluence page ${where} or one of those pages' content (each write approved by the user)`,
     parameters: Type.Object({
       page: Type.String({ description: "The page: id, URL or SPACE:Title" }),
       content: Type.String({ description: "Markdown: the page's new content, or what to add at its end with append" }),
@@ -158,7 +160,11 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, params, signal) {
       const page = await pageById(params.page, signal);
-      if (!allowedRoot(page, PARENTS, false)) throw new Error(`"${page.title}" (${page.id}) is not ${where}`);
+      const chosen = !allowedRoot(page, PARENTS, false) && PARENTS.includes(String(page.id));
+      if (!chosen && !allowedRoot(page, PARENTS, false)) throw new Error(`"${page.title}" (${page.id}) is not ${where}, nor one of those pages`);
+      if (chosen && params.title?.trim() && params.title.trim() !== page.title) {
+        throw new Error(`"${page.title}" (${page.id}) is one of the pages you may write under: only its content can change, not its title`);
+      }
       const added = markdownToStorage(params.content);
       const storage = params.append ? `${page.body?.storage?.value ?? ""}${added}` : added;
       const title = params.title?.trim() || page.title;
