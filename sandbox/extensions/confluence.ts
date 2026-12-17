@@ -127,7 +127,7 @@ export default function (pi: ExtensionAPI) {
     label: "Confluence: new page",
     description: `Create a Confluence page ${where}. Write its content in Markdown (headings, lists, tables, ` +
       "code blocks, links); it becomes Confluence's format. A table of contents: toc, or a line [TOC] where it goes " +
-      "([TOC maxLevel=3 minLevel=2] for its levels; also type=flat, outline=true, exclude=<regex>)." The user approves each write in the sandbox's proxy, " +
+      "([TOC maxLevel=3 minLevel=2] for its levels; also type=flat, outline=true, exclude=<regex>). The user approves each write in the sandbox's proxy, " +
       "so this can take minutes. Only when the task asks for a page in Confluence; give the page you made to the user.",
     promptSnippet: `Create a Confluence page ${where} (each write approved by the user)`,
     parameters: Type.Object({
