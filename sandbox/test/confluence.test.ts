@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, markdownToStorage, pagePath, pageRef, searchCql,
-  searchPath, storageToText, updateBody, writeParents,
+  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, hasToc, markdownToStorage, pagePath, pageRef,
+  searchCql, searchPath, storageToText, tocMacro, updateBody, withToc, writeParents,
 } from "../extensions/lib/confluence.ts";
 
 test("the agent asks the proxy over plain http, with the context path kept", () => {
@@ -44,7 +44,8 @@ test("the storage format becomes readable text", () => {
   assert.match(text, /```bash\necho "<a>" && ls\n```/);
   assert.match(text, /\| Key \| Value \|\n\| a \| 1 \|/);
   assert.match(text, /\[Other Page\] and \[site\]\(https:\/\/x\.example\)/);
-  assert.ok(!text.includes("maxLevel") && !text.includes("2\n"), text);
+  assert.ok(!text.includes("2\n"), text);                   // macro parameters aren't text
+  assert.ok(text.endsWith("[TOC maxLevel=2]"), text);      // the table of contents is shown as a marker
 });
 
 test("a page and search results as text, with links people can open", () => {
@@ -109,4 +110,22 @@ test("the bodies of a new page and of a page's next version", () => {
   assert.deepEqual(next.version, { number: 4, message: "fixed" });
   assert.equal(next.id, "111");
   assert.deepEqual(updateBody({ id: "1", version: { number: 1 } }, "T", "").version, { number: 2 });
+});
+
+test("a table of contents: [TOC] where it goes, with Confluence's parameters, or at the top", () => {
+  assert.equal(markdownToStorage("[TOC]\n\n# A"),
+    '<ac:structured-macro ac:name="toc" ac:schema-version="1"></ac:structured-macro><h1>A</h1>');
+  assert.equal(tocMacro(' maxlevel=3 minLevel=2 exclude="^Intro$" bogus=1 style=<x>'),
+    '<ac:structured-macro ac:name="toc" ac:schema-version="1"><ac:parameter ac:name="maxLevel">3</ac:parameter>' +
+    '<ac:parameter ac:name="minLevel">2</ac:parameter><ac:parameter ac:name="exclude">^Intro$</ac:parameter>' +
+    '<ac:parameter ac:name="style">&lt;x&gt;</ac:parameter></ac:structured-macro>');
+  assert.match(markdownToStorage("Intro\n[TOC maxLevel=2]\n## B"), /^<p>Intro<\/p><ac:structured-macro ac:name="toc"[^>]*><ac:parameter ac:name="maxLevel">2</);
+  assert.equal(markdownToStorage("see `[TOC]` and [TOC] inline"), "<p>see <code>[TOC]</code> and [TOC] inline</p>");   // only a line of its own
+  assert.ok(withToc("# A", true).startsWith('<ac:structured-macro ac:name="toc"'));
+  assert.equal((withToc("[TOC]\n# A", true).match(/ac:name="toc"/g) ?? []).length, 1);                  // never twice
+  assert.ok(!hasToc(withToc("# A")));
+  const back = storageToText(markdownToStorage('[TOC maxLevel=2 exclude="^A b$"]\n\n## B'));
+  assert.equal(back, '[TOC maxLevel=2 exclude="^A b$"]\n\n## B');                                       // read back
+  assert.equal(markdownToStorage(back.split("\n")[0]), tocMacro('maxLevel=2 exclude="^A b$"'));          // and written again
+  assert.equal(storageToText('<ac:structured-macro ac:name="toc" />'), "[TOC]");
 });

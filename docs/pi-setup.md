@@ -1462,6 +1462,10 @@ Pi gets two more tools:
 
 - `confluence_create_page`: a new page below one of those pages or below any page under them; its
   content in Markdown (headings, lists, tables, code blocks, links), turned into Confluence's format.
+  A table of contents is Confluence's own macro: `toc: true` puts it at the top, a line `[TOC]` where
+  it stands, with the macro's parameters if wanted (`[TOC maxLevel=3 minLevel=2]`, `type=flat`,
+  `outline=true`, `exclude=…`). `confluence_page` shows one as such a line, so it stays when a page is
+  rewritten.
 - `confluence_update_page`: replace or append to the content of a page below them, optionally with a
   new title and a note for the page's history; it reads the page first, so the version is right. Of
   the chosen pages themselves only the content: the same title, the same place.

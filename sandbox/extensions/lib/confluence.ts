@@ -86,6 +86,12 @@ export function storageToText(xml: string): string {
       const body = inner.match(/<ac:plain-text-body>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/ac:plain-text-body>/i)?.[1] ?? "";
       return `\n${keep(`\`\`\`${lang}\n${body.replace(/\n+$/, "")}\n\`\`\``)}\n`;
     })
+    // the table of contents: a marker of its own, so the model knows it is there (and how to keep it)
+    .replace(/<ac:structured-macro\b[^>]*ac:name="toc"[^>]*?(?:\/>|>([\s\S]*?)<\/ac:structured-macro>)/gi, (_, inner = "") => {
+      const params = [...inner.matchAll(/<ac:parameter\b[^>]*ac:name="([^"]+)"[^>]*>([^<]*)<\/ac:parameter>/gi)]
+        .map(([, name, v]) => { const value = entities(v); return ` ${name}=${/[\s"\]]/.test(value) || !value ? `"${value.replace(/"/g, "")}"` : value}`; });
+      return `\n${keep(`[TOC${params.join("")}]`)}\n`;
+    })
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;"))
     // panels (info, note, warning…): a label, then their body
     .replace(/<ac:structured-macro\b[^>]*ac:name="(info|note|warning|tip|panel|expand)"[^>]*>/gi, (_, n) => `\n**${n}:** `)
@@ -192,6 +198,21 @@ export function inlineToStorage(text: string): string {
   }).join("");
 }
 
+/** The table of contents macro, from a line "[TOC]" or "[TOC maxLevel=3 minLevel=2]" (Confluence's
+ *  own parameters: maxLevel, minLevel, type list|flat, outline, style, exclude, include,
+ *  printable, absoluteUrl, separator, class). */
+const TOC = /^\s*\[TOC((?:\s+[A-Za-z]+=(?:"[^"]*"|\S+))*)\s*\]\s*$/i;
+const TOC_PARAMS = ["maxLevel", "minLevel", "type", "outline", "style", "exclude", "include", "printable", "absoluteUrl", "separator", "class"];
+
+export function tocMacro(params = ""): string {
+  const out: string[] = [];
+  for (const m of params.matchAll(/([A-Za-z]+)=(?:"([^"]*)"|(\S+))/g)) {
+    const name = TOC_PARAMS.find((p) => p.toLowerCase() === m[1].toLowerCase());
+    if (name) out.push(`<ac:parameter ac:name="${name}">${esc(m[2] ?? m[3])}</ac:parameter>`);
+  }
+  return `<ac:structured-macro ac:name="toc" ac:schema-version="1">${out.join("")}</ac:structured-macro>`;
+}
+
 const cdata = (s: string) => `<![CDATA[${s.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const cells = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
@@ -214,6 +235,8 @@ export function markdownToStorage(md: string): string {
       continue;
     }
     if (!line.trim()) { i++; continue; }
+    const toc = line.match(TOC);
+    if (toc) { out.push(tocMacro(toc[1])); i++; continue; }
     const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
     if (heading) { out.push(`<h${heading[1].length}>${inlineToStorage(heading[2])}</h${heading[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push("<hr />"); i++; continue; }
@@ -257,12 +280,21 @@ export function markdownToStorage(md: string): string {
       continue;
     }
     const para: string[] = [];
-    for (; i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|\s*>)/.test(lines[i])
+    for (; i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !TOC.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|\s*>)/.test(lines[i])
       && !(lines[i].trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")); i++) para.push(lines[i].trim());
     if (!para.length) { para.push(line.trim()); i++; }
     out.push(`<p>${para.map(inlineToStorage).join("<br />")}</p>`);
   }
   return out.join("");
+}
+
+/** Whether storage has a table of contents already. */
+export const hasToc = (storage: string) => /<ac:structured-macro\b[^>]*ac:name="toc"/i.test(storage);
+
+/** Markdown as storage, with a table of contents at the top when asked and none is in it yet. */
+export function withToc(md: string, toc?: boolean): string {
+  const storage = markdownToStorage(md);
+  return toc && !hasToc(storage) ? `${tocMacro()}${storage}` : storage;
 }
 
 /** The body of POST /rest/api/content: a new page below parentId. The proxy sets the space itself. */

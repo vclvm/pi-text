@@ -15,8 +15,8 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
-  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, markdownToStorage, MAX_SEARCH, pagePath, pageRef,
-  SEARCH_LIMIT, searchCql, searchPath, updateBody, webBase, writeParents,
+  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, hasToc, markdownToStorage, MAX_SEARCH, pagePath,
+  pageRef, SEARCH_LIMIT, searchCql, searchPath, tocMacro, updateBody, webBase, withToc, writeParents,
 } from "./lib/confluence.ts";
 
 const CONFLUENCE = process.env.PI_CONFLUENCE_URL ?? "";
@@ -126,19 +126,21 @@ export default function (pi: ExtensionAPI) {
     name: "confluence_create_page",
     label: "Confluence: new page",
     description: `Create a Confluence page ${where}. Write its content in Markdown (headings, lists, tables, ` +
-      "code blocks, links); it becomes Confluence's format. The user approves each write in the sandbox's proxy, " +
+      "code blocks, links); it becomes Confluence's format. A table of contents: toc, or a line [TOC] where it goes " +
+      "([TOC maxLevel=3 minLevel=2] for its levels; also type=flat, outline=true, exclude=<regex>)." The user approves each write in the sandbox's proxy, " +
       "so this can take minutes. Only when the task asks for a page in Confluence; give the page you made to the user.",
     promptSnippet: `Create a Confluence page ${where} (each write approved by the user)`,
     parameters: Type.Object({
       parent: Type.String({ description: `The parent page: id, URL or SPACE:Title, one of ${PARENTS.join(", ")} or a page below them` }),
       title: Type.String({ description: "The new page's title (unique in its space)" }),
-      content: Type.String({ description: "The page's content, Markdown" }),
+      content: Type.String({ description: "The page's content, Markdown; a line [TOC] puts a table of contents there" }),
+      toc: Type.Optional(Type.Boolean({ description: "A table of contents at the top (the toc macro); or [TOC] in content" })),
     }),
     async execute(_id, params, signal) {
       const parent = await pageById(params.parent, signal);
       if (!allowedRoot(parent, PARENTS, true)) throw new Error(`"${parent.title}" (${parent.id}) is not ${where}`);
       const made = await call("/rest/api/content", `a new page below "${parent.title}"`, signal,
-        { method: "POST", body: createBody(String(parent.id), params.title.trim(), markdownToStorage(params.content)) });
+        { method: "POST", body: createBody(String(parent.id), params.title.trim(), withToc(params.content, params.toc)) });
       return { content: [{ type: "text" as const, text: `Created "${made.title}" (id ${made.id}) below "${parent.title}".${link(made)}` }],
         details: { id: made.id, parent: parent.id } };
     },
@@ -148,12 +150,14 @@ export default function (pi: ExtensionAPI) {
     name: "confluence_update_page",
     label: "Confluence: change a page",
     description: `Change a Confluence page ${where}, or ${own}: replace its content, or append to it, ` +
-      "optionally with a new title (pages below them only). " +
+      "optionally with a new title (pages below them only). A table of contents: toc, or a line [TOC] in content " +
+      "(confluence_page shows an existing one as [TOC]: keep that line when you replace the content). " +
       "Content in Markdown. Read the page with confluence_page first. The user approves each write in the sandbox's proxy.",
     promptSnippet: `Change a Confluence page ${where} or one of those pages' content (each write approved by the user)`,
     parameters: Type.Object({
       page: Type.String({ description: "The page: id, URL or SPACE:Title" }),
-      content: Type.String({ description: "Markdown: the page's new content, or what to add at its end with append" }),
+      content: Type.String({ description: "Markdown: the page's new content, or what to add at its end with append; a line [TOC] puts a table of contents there" }),
+      toc: Type.Optional(Type.Boolean({ description: "A table of contents at the top of the page, unless it has one" })),
       append: Type.Optional(Type.Boolean({ description: "Add content at the end instead of replacing it" })),
       title: Type.Optional(Type.String({ description: "A new title; leave out to keep it" })),
       message: Type.Optional(Type.String({ description: "What changed, shown in the page's history" })),
@@ -165,8 +169,9 @@ export default function (pi: ExtensionAPI) {
       if (chosen && params.title?.trim() && params.title.trim() !== page.title) {
         throw new Error(`"${page.title}" (${page.id}) is one of the pages you may write under: only its content can change, not its title`);
       }
-      const added = markdownToStorage(params.content);
-      const storage = params.append ? `${page.body?.storage?.value ?? ""}${added}` : added;
+      const old = page.body?.storage?.value ?? "";
+      let storage = params.append ? `${old}${markdownToStorage(params.content)}` : markdownToStorage(params.content);
+      if (params.toc && !hasToc(storage)) storage = `${tocMacro()}${storage}`;
       const title = params.title?.trim() || page.title;
       const done = await call(`/rest/api/content/${page.id}`, `page "${page.title}" (${page.id})`, signal,
         { method: "PUT", body: updateBody(page, title, storage, params.message?.trim()) });
