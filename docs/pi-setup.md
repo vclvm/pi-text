@@ -1462,10 +1462,22 @@ Pi gets two more tools:
 
 - `confluence_create_page`: a new page below one of those pages or below any page under them; its
   content in Markdown (headings, lists, tables, code blocks, links), turned into Confluence's format.
-  A table of contents is Confluence's own macro: `toc: true` puts it at the top, a line `[TOC]` where
-  it stands, with the macro's parameters if wanted (`[TOC maxLevel=3 minLevel=2]`, `type=flat`,
-  `outline=true`, `exclude=…`). `confluence_page` shows one as such a line, so it stays when a page is
-  rewritten.
+  Confluence's own macros, in a notation of their own:
+
+  | Write | Becomes |
+  |---|---|
+  | `:::expand Title` … `:::` | a collapsible block; Markdown inside, tables included |
+  | `:::info Title`, `:::note`, `:::tip`, `:::warning`, `:::panel Title` … `:::` | panels (the title optional) |
+  | `:::columns` with `:::column 50%` … `:::` blocks inside | columns side by side (section and column macros) |
+  | a line `[TOC]`, `[TOC maxLevel=3 minLevel=2]` (`type=flat`, `outline`, `exclude=…`) | a table of contents; `toc: true` puts one at the top |
+  | a line `[CHILDREN]`, `[CHILDREN depth=2 sort=title]` | the list of child pages |
+  | `{status:green\|Done}` (grey, red, yellow, green, blue, purple) | a status label |
+  | `[[Page title]]`, `[[SPACE:Title\|text]]` | a link to a page by its title |
+  | `- [ ] to do`, `- [x] done` | a task list |
+  | ```` ```java title="Example" linenumbers collapse ```` | the code macro with its title and options |
+
+  Blocks nest (a note inside an expand), and a `:::` inside a code block is code. `confluence_page`
+  shows a page's macros in the same notation, so a page read and written back keeps them.
 - `confluence_update_page`: replace or append to the content of a page below them, optionally with a
   new title and a note for the page's history; it reads the page first, so the version is right. Of
   the chosen pages themselves only the content: the same title, the same place.

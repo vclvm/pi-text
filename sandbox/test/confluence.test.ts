@@ -2,8 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  allowedRoot, apiUrl, createBody, failure, formatPage, formatResults, hasToc, markdownToStorage, pagePath, pageRef,
-  searchCql, searchPath, storageToText, tocMacro, updateBody, withToc, writeParents,
+  allowedRoot, apiUrl, childrenMacro, createBody, failure, formatPage, formatResults, hasToc, inlineToStorage, macro,
+  markdownToStorage, pageLink, pagePath, pageRef, searchCql, searchPath, statusMacro, storageToText, tocMacro, updateBody,
+  withToc, WRITE_FORMAT, writeParents,
 } from "../extensions/lib/confluence.ts";
 
 test("the agent asks the proxy over plain http, with the context path kept", () => {
@@ -43,7 +44,7 @@ test("the storage format becomes readable text", () => {
   assert.match(text, /\n- one\n- two/);
   assert.match(text, /```bash\necho "<a>" && ls\n```/);
   assert.match(text, /\| Key \| Value \|\n\| a \| 1 \|/);
-  assert.match(text, /\[Other Page\] and \[site\]\(https:\/\/x\.example\)/);
+  assert.match(text, /\[\[Other Page\]\] and \[site\]\(https:\/\/x\.example\)/);
   assert.ok(!text.includes("2\n"), text);                   // macro parameters aren't text
   assert.ok(text.endsWith("[TOC maxLevel=2]"), text);      // the table of contents is shown as a marker
 });
@@ -128,4 +129,61 @@ test("a table of contents: [TOC] where it goes, with Confluence's parameters, or
   assert.equal(back, '[TOC maxLevel=2 exclude="^A b$"]\n\n## B');                                       // read back
   assert.equal(markdownToStorage(back.split("\n")[0]), tocMacro('maxLevel=2 exclude="^A b$"'));          // and written again
   assert.equal(storageToText('<ac:structured-macro ac:name="toc" />'), "[TOC]");
+});
+
+test("blocks: expand, panels, columns, with Markdown inside, nested, code fences kept whole", () => {
+  const xml = markdownToStorage([
+    "## Steps", "", ":::expand Technical details", "| Field | Table |", "|---|---|", "| a | T_A |", "",
+    ":::note Careful", "Inside **note**.", ":::", "", "```sql", ":::", "select 1", "```", ":::", "", "After.",
+  ].join("\n"));
+  assert.equal(xml,
+    "<h2>Steps</h2>" +
+    macro("expand", [["title", "Technical details"]],
+      "<table><tbody><tr><th>Field</th><th>Table</th></tr><tr><td>a</td><td>T_A</td></tr></tbody></table>" +
+      macro("note", [["title", "Careful"]], "<p>Inside <strong>note</strong>.</p>") +
+      '<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sql</ac:parameter><ac:plain-text-body><![CDATA[:::\nselect 1]]></ac:plain-text-body></ac:structured-macro>') +
+    "<p>After.</p>");
+  assert.equal(markdownToStorage(":::info\nNo title.\n:::"), macro("info", [], "<p>No title.</p>"));
+  assert.equal(markdownToStorage(":::columns\n:::column 60%\nLeft\n:::\n:::column\nRight\n:::\n:::"),
+    macro("section", [], macro("column", [["width", "60%"]], "<p>Left</p>") + macro("column", [], "<p>Right</p>")));
+  assert.equal(markdownToStorage(":::expand Open\nnever closed"), macro("expand", [["title", "Open"]], "<p>never closed</p>"));
+  assert.equal(markdownToStorage(":::unknown x\ntext"), "<p>:::unknown x<br />text</p>");      // not a macro: text
+  assert.equal(markdownToStorage("```expand\nDetails\n- a\n```"), macro("expand", [["title", "Details"]], "<ul><li>a</li></ul>"));
+});
+
+test("inline: status labels, links to pages, no emphasis inside finished markup", () => {
+  assert.equal(inlineToStorage("State {status:green|Done} and {status|new}"),
+    `State ${statusMacro("Done", "green")} and ${statusMacro("new")}`);
+  assert.match(statusMacro("x", "Purple"), /<ac:parameter ac:name="colour">Purple<\/ac:parameter><ac:parameter ac:name="title">x</);
+  assert.equal(pageLink("DEV:Release_notes_2026", "the notes"),
+    '<ac:link><ri:page ri:space-key="DEV" ri:content-title="Release_notes_2026" /><ac:plain-text-link-body><![CDATA[the notes]]></ac:plain-text-link-body></ac:link>');
+  assert.equal(inlineToStorage("see [[my_page_name]] and [a](https://x/a_b_c)"),
+    `see ${pageLink("my_page_name")} and <a href="https://x/a_b_c">a</a>`);
+  assert.equal(inlineToStorage("`{status:red|x}` stays code"), "<code>{status:red|x}</code> stays code");
+});
+
+test("task lists, [CHILDREN], code options", () => {
+  assert.equal(markdownToStorage("- [ ] write\n- [x] read"),
+    "<ac:task-list><ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>write</ac:task-body></ac:task>" +
+    "<ac:task><ac:task-status>complete</ac:task-status><ac:task-body>read</ac:task-body></ac:task></ac:task-list>");
+  assert.equal(markdownToStorage("[CHILDREN depth=2 sort=title bogus=1]"), childrenMacro("depth=2 sort=title"));
+  assert.match(childrenMacro("all"), /<ac:parameter ac:name="all">true</);
+  assert.equal(markdownToStorage('```java title="Example A" linenumbers collapse\nx\n```'),
+    '<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">java</ac:parameter>' +
+    '<ac:parameter ac:name="title">Example A</ac:parameter><ac:parameter ac:name="linenumbers">true</ac:parameter>' +
+    '<ac:parameter ac:name="collapse">true</ac:parameter><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro>');
+});
+
+test("what is written reads back the same way, so rewriting a page keeps its macros", () => {
+  const md = [
+    "[TOC maxLevel=2]", "", "## Create MO", "", "Status: {status:yellow|In review}, see [[DEV:Deliver Vehicle|delivery]].", "",
+    ":::expand Technical details", "", ":::info Persistence", "", "Journalled in **_JN** tables.", "", ":::", "",
+    "- [ ] check codes", "- [x] map fields", "", "```java title=Handler linenumbers", "x < y", "```", "", ":::", "",
+    ":::columns", "", ":::column 50%", "", "Left", "", ":::", "", ":::", "", "[CHILDREN depth=1]",
+  ].join("\n");
+  const text = storageToText(markdownToStorage(md));
+  assert.equal(text, md);
+  assert.equal(markdownToStorage(text), markdownToStorage(md));
+  assert.equal(storageToText('<ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">A-1</ac:parameter></ac:structured-macro>x'), "x");
+  assert.match(WRITE_FORMAT, /:::expand Title/);
 });

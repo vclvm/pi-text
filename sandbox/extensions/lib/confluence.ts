@@ -75,29 +75,56 @@ const entities = (s: string) => s
 
 const attr = (tag: string, name: string) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1] ?? "";
 
-/** The storage format as text: headings, lists, tables, code and links kept readable. */
+const CONTAINER_TEXT: Record<string, string> = {
+  expand: "expand", info: "info", note: "note", tip: "tip", warning: "warning", panel: "panel", section: "columns", column: "column",
+};
+
+/** Macro parameters as words: ` maxLevel=2 exclude="^A b$"`. */
+const paramWords = (params: [string, string][]) => params.map(([k, v]) =>
+  ` ${k}=${/[\s"\]}]/.test(v) || !v ? `"${v.replace(/"/g, "")}"` : v}`).join("");
+
+/** One macro (its inner macros already text) in the notation the write tools take, so a page read
+ *  and written back keeps it: [TOC …], [CHILDREN …], {status:green|Done}, ":::expand Title" … ":::".
+ *  Other macros: their body, if they have one. */
+function macroText(name: string, inner: string, keep: (t: string) => string): string {
+  const params: [string, string][] = [...inner.matchAll(/<ac:parameter\b[^>]*ac:name="([^"]*)"[^>]*>([\s\S]*?)<\/ac:parameter>/gi)]
+    .map(([, k, v]) => [k, entities(v.replace(/<[^>]+>/g, ""))]);
+  const get = (k: string) => params.find(([n]) => n.toLowerCase() === k)?.[1] ?? "";
+  const body = inner.match(/<ac:rich-text-body>([\s\S]*)<\/ac:rich-text-body>/i)?.[1];
+  if (name === "toc" || name === "children") return `\n${keep(`[${name.toUpperCase()}${paramWords(params)}]`)}\n`;
+  if (name === "status") return keep(`{status:${(get("colour") || get("color") || "grey").toLowerCase()}|${get("title")}}`);
+  const head = CONTAINER_TEXT[name];
+  if (head) {
+    const arg = name === "column" ? get("width") : name === "section" ? "" : get("title");
+    return `\n\n${keep(`:::${head}${arg ? ` ${arg}` : ""}`)}\n\n${body ?? ""}\n\n${keep(":::")}\n\n`;
+  }
+  return body ?? "";
+}
+
+/** The storage format as text: headings, lists, tables, code and links kept readable, macros in the
+ *  write tools' notation. */
 export function storageToText(xml: string): string {
   const code: string[] = [];
   const keep = (text: string) => `\u0000${code.push(text) - 1}\u0000`;   // code stays as it is written
   let s = xml
-    // code and noformat macros: their body as a fenced block
+    .replace(/<ac:structured-macro\b([^>]*?)\s*\/>/gi, "<ac:structured-macro$1></ac:structured-macro>")
+    // code and noformat macros: their body as a fenced block, with the code macro's title and options
     .replace(/<ac:structured-macro\b[^>]*ac:name="(code|noformat)"[^>]*>([\s\S]*?)<\/ac:structured-macro>/gi, (_, _n, inner) => {
-      const lang = inner.match(/<ac:parameter\b[^>]*ac:name="language"[^>]*>([^<]*)<\/ac:parameter>/i)?.[1] ?? "";
+      const param = (k: string) => inner.match(new RegExp(`<ac:parameter\\b[^>]*ac:name="${k}"[^>]*>([^<]*)<\\/ac:parameter>`, "i"))?.[1] ?? "";
+      const options = paramWords(CODE_PARAMS.filter((k) => k !== "language" && param(k)).map((k) => [k, entities(param(k))]))
+        .replace(/ (linenumbers|collapse)=true\b/g, " $1");
       const body = inner.match(/<ac:plain-text-body>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/ac:plain-text-body>/i)?.[1] ?? "";
-      return `\n${keep(`\`\`\`${lang}\n${body.replace(/\n+$/, "")}\n\`\`\``)}\n`;
-    })
-    // the table of contents: a marker of its own, so the model knows it is there (and how to keep it)
-    .replace(/<ac:structured-macro\b[^>]*ac:name="toc"[^>]*?(?:\/>|>([\s\S]*?)<\/ac:structured-macro>)/gi, (_, inner = "") => {
-      const params = [...inner.matchAll(/<ac:parameter\b[^>]*ac:name="([^"]+)"[^>]*>([^<]*)<\/ac:parameter>/gi)]
-        .map(([, name, v]) => { const value = entities(v); return ` ${name}=${/[\s"\]]/.test(value) || !value ? `"${value.replace(/"/g, "")}"` : value}`; });
-      return `\n${keep(`[TOC${params.join("")}]`)}\n`;
-    })
+      return `\n${keep(`\`\`\`${param("language")}${options}\n${body.replace(/\n+$/, "")}\n\`\`\``)}\n`;
+    });
+  // every other macro, innermost first
+  const innermost = /<ac:structured-macro\b([^>]*)>((?:(?!<ac:structured-macro\b)[\s\S])*?)<\/ac:structured-macro>/gi;
+  for (let before = ""; before !== s;) {
+    before = s;
+    s = s.replace(innermost, (_, attrs, inner) => macroText(attr(attrs, "ac:name").toLowerCase(), inner, keep));
+  }
+  s = s
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;"))
-    // panels (info, note, warning…): a label, then their body
-    .replace(/<ac:structured-macro\b[^>]*ac:name="(info|note|warning|tip|panel|expand)"[^>]*>/gi, (_, n) => `\n**${n}:** `)
-    // the table of contents and other macros without text of their own: gone, their parameters too
     .replace(/<ac:parameter\b[\s\S]*?<\/ac:parameter>/gi, "")
-    // links: to a page by its title, to an attachment, to a user, or plain
     .replace(/<ac:link\b[^>]*>([\s\S]*?)<\/ac:link>/gi, (_, inner) => {
       const label = inner.match(/<ac:(?:plain-text-)?link-body>([\s\S]*?)<\/ac:(?:plain-text-)?link-body>/i)?.[1]?.replace(/<[^>]+>/g, "");
       const target = inner.match(/<ri:(page|attachment|user|space)\b[^>]*>/i);
@@ -105,7 +132,12 @@ export function storageToText(xml: string): string {
       const what = target[1].toLowerCase(), tag = target[0];
       const name = what === "page" ? attr(tag, "ri:content-title") : what === "attachment" ? attr(tag, "ri:filename")
         : what === "space" ? attr(tag, "ri:space-key") : attr(tag, "ri:username") || attr(tag, "ri:userkey") || attr(tag, "ri:account-id");
-      return what === "user" ? `@${label || name}` : `[${label || name}${label && label !== name ? ` → ${name}` : ""}]`;
+      if (what === "user") return `@${label || name}`;
+      if (what === "page") {
+        const space = attr(tag, "ri:space-key");
+        return `[[${space ? `${space}:` : ""}${name}${label && label !== name ? `|${label}` : ""}]]`;
+      }
+      return `[${label || name}${label && label !== name ? ` → ${name}` : ""}]`;
     })
     .replace(/<ac:image\b[\s\S]*?<\/ac:image>/gi, (m) => `[image ${attr(m, "ri:filename") || attr(m, "ri:value")}]`)
     .replace(/<ac:emoticon\b[^>]*\/>/gi, "")
@@ -116,12 +148,13 @@ export function storageToText(xml: string): string {
     .replace(/<h([1-6])\b[^>]*>/gi, (_, n) => `\n\n${"#".repeat(Number(n))} `)
     .replace(/<\/h[1-6]>/gi, "\n\n")
     .replace(/<li\b[^>]*>/gi, "\n- ")
+    .replace(/<ac:task-id>[^<]*<\/ac:task-id>/gi, "").replace(/<ac:task>/gi, "\n- ")
     .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**")
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, "`$1`")
     .replace(/<tr\b[^>]*>/gi, "\n|").replace(/<\/t[hd]>/gi, " |").replace(/<t[hd]\b[^>]*>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|table|ul|ol|blockquote|ac:rich-text-body)>/gi, "\n")
-    .replace(/<task-status>([^<]*)<\/task-status>/gi, (_, st) => (st === "complete" ? "[x] " : "[ ] "))
+    .replace(/<\/(p|div|table|ul|ol|blockquote|ac:rich-text-body|ac:task-list)>/gi, "\n")
+    .replace(/<(?:ac:)?task-status>([^<]*)<\/(?:ac:)?task-status>/gi, (_, st) => (st === "complete" ? "[x] " : "[ ] "))
     .replace(/<[^>]+>/g, "");
   s = entities(s)
     .replace(/[ \t]+\n/g, "\n").replace(/[ \t]{2,}/g, " ")
@@ -186,61 +219,145 @@ export function allowedRoot(page: any, parents: string[], itself: boolean): stri
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escAttr = (s: string) => esc(s).replace(/"/g, "&quot;");
 
-/** Inline Markdown: `code`, **bold**, *italic*, [text](url). */
+/** A macro of the storage format, with its parameters and, for one that holds text, its body. */
+export function macro(name: string, params: [string, string][] = [], body?: string): string {
+  return `<ac:structured-macro ac:name="${name}" ac:schema-version="1">` +
+    params.map(([k, v]) => `<ac:parameter ac:name="${k}">${esc(v)}</ac:parameter>`).join("") +
+    `${body === undefined ? "" : `<ac:rich-text-body>${body}</ac:rich-text-body>`}</ac:structured-macro>`;
+}
+
+/** Parameters from words: key=value, key="a value", or a bare key (true); only the macro's own, by
+ *  their names in any case. */
+function params(text: string, known: string[]): [string, string][] {
+  const out: [string, string][] = [];
+  for (const m of text.matchAll(/([A-Za-z]+)(?:=(?:"([^"]*)"|(\S+)))?/g)) {
+    const name = known.find((k) => k.toLowerCase() === m[1].toLowerCase());
+    if (name) out.push([name, m[2] ?? m[3] ?? "true"]);
+  }
+  return out;
+}
+
+const COLOURS: Record<string, string> = { grey: "Grey", gray: "Grey", red: "Red", yellow: "Yellow", green: "Green", blue: "Blue", purple: "Purple" };
+
+/** A status label: {status:green|Done}. */
+export const statusMacro = (title: string, colour = "grey") =>
+  macro("status", [["colour", COLOURS[colour.toLowerCase()] ?? "Grey"], ["title", title.trim()]]);
+
+/** A link to a page by its title: [[Title]], [[SPACE:Title]], [[Title|the link's text]]. */
+export function pageLink(target: string, label?: string): string {
+  const m = target.trim().match(/^([A-Z0-9~_-]+):(.+)$/);
+  const space = m ? m[1] : "", title = (m ? m[2] : target).trim();
+  return `<ac:link><ri:page ${space ? `ri:space-key="${escAttr(space)}" ` : ""}ri:content-title="${escAttr(title)}" />` +
+    `${label?.trim() ? `<ac:plain-text-link-body>${cdata(label.trim())}</ac:plain-text-link-body>` : ""}</ac:link>`;
+}
+
+/** Inline Markdown: `code`, **bold**, *italic*, [text](url), [[Page]], {status:colour|Text}. */
 export function inlineToStorage(text: string): string {
-  return text.split(/(`[^`]+`)/).map((part) => {
-    if (/^`[^`]+`$/.test(part)) return `<code>${esc(part.slice(1, -1))}</code>`;
-    return esc(part)
-      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, href) => `<a href="${escAttr(href.replace(/&amp;/g, "&"))}">${t}</a>`)
-      .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
-      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
-      .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?![_\w])/g, "$1<em>$2</em>");
-  }).join("");
+  const held: string[] = [];
+  const hold = (xml: string) => `\u0001${held.push(xml) - 1}\u0001`;   // finished markup: no emphasis inside
+  const s = esc(text
+    .replace(/`([^`]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`))
+    .replace(/\{status(?::([A-Za-z]+))?\|([^}|]+)\}/g, (_, c, t) => hold(statusMacro(t, c)))
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, label) => hold(pageLink(target, label))))
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, href) => `${hold(`<a href="${escAttr(href.replace(/&amp;/g, "&"))}">`)}${t}${hold("</a>")}`)
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
+    .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?![_\w])/g, "$1<em>$2</em>");
+  return s.replace(/\u0001(\d+)\u0001/g, (_, n) => held[Number(n)]);
 }
 
 /** The table of contents macro, from a line "[TOC]" or "[TOC maxLevel=3 minLevel=2]" (Confluence's
  *  own parameters: maxLevel, minLevel, type list|flat, outline, style, exclude, include,
  *  printable, absoluteUrl, separator, class). */
-const TOC = /^\s*\[TOC((?:\s+[A-Za-z]+=(?:"[^"]*"|\S+))*)\s*\]\s*$/i;
+const TOC = /^\s*\[TOC((?:\s+[A-Za-z]+(?:=(?:"[^"]*"|\S+))?)*)\s*\]\s*$/i;
 const TOC_PARAMS = ["maxLevel", "minLevel", "type", "outline", "style", "exclude", "include", "printable", "absoluteUrl", "separator", "class"];
+export const tocMacro = (text = "") => macro("toc", params(text, TOC_PARAMS));
 
-export function tocMacro(params = ""): string {
-  const out: string[] = [];
-  for (const m of params.matchAll(/([A-Za-z]+)=(?:"([^"]*)"|(\S+))/g)) {
-    const name = TOC_PARAMS.find((p) => p.toLowerCase() === m[1].toLowerCase());
-    if (name) out.push(`<ac:parameter ac:name="${name}">${esc(m[2] ?? m[3])}</ac:parameter>`);
+/** The child pages, from a line "[CHILDREN]" or "[CHILDREN depth=2 sort=title]". */
+const CHILDREN = /^\s*\[CHILDREN((?:\s+[A-Za-z]+(?:=(?:"[^"]*"|\S+))?)*)\s*\]\s*$/i;
+const CHILDREN_PARAMS = ["depth", "all", "sort", "reverse", "style", "first", "excerptType"];
+export const childrenMacro = (text = "") => macro("children", params(text, CHILDREN_PARAMS));
+
+/** The code macro's options after the language: ```java title="Example" linenumbers collapse */
+const CODE_PARAMS = ["language", "title", "linenumbers", "collapse", "firstline", "theme"];
+
+/** Blocks with Markdown inside: a line ":::name argument" opens one, a line ":::" closes it; they nest. */
+const OPEN = /^\s*:::\s*([A-Za-z]+)\s*(.*?)\s*$/;
+const CLOSE = /^\s*:::\s*$/;
+const CONTAINERS = ["expand", "info", "note", "tip", "warning", "panel", "columns", "column"];
+
+function container(kind: string, arg: string, inner: string): string {
+  if (kind === "columns") return macro("section", [], inner);
+  if (kind === "column") return macro("column", arg ? [["width", arg]] : [], inner);
+  return macro(kind, arg ? [["title", arg]] : [], inner);
+}
+
+/** The lines up to the ":::" that closes the block opened before `start` (inner blocks and code
+ *  fences kept whole), and where the text goes on. */
+function blockBody(lines: string[], start: number): [string[], number] {
+  const body: string[] = [];
+  let depth = 1, fence = "", i = start;
+  for (; i < lines.length; i++) {
+    const l = lines[i], f = l.match(/^\s*(```+|~~~+)/);
+    if (fence) { if (f && l.trim().startsWith(fence)) fence = ""; }
+    else if (f) fence = f[1];
+    else if (OPEN.test(l) && CONTAINERS.includes(l.match(OPEN)![1].toLowerCase())) depth++;
+    else if (CLOSE.test(l) && --depth === 0) return [body, i + 1];
+    body.push(l);
   }
-  return `<ac:structured-macro ac:name="toc" ac:schema-version="1">${out.join("")}</ac:structured-macro>`;
+  return [body, i];                                      // never closed: to the end
 }
 
 const cdata = (s: string) => `<![CDATA[${s.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const TASK = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/;
 const cells = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+const tableStart = (line: string, next = "") => line.trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(next);
+const opens = (line: string) => CONTAINERS.includes(line.match(OPEN)?.[1].toLowerCase() ?? "");
+const blockStart = (line: string, next?: string) => ITEM.test(line) || TOC.test(line) || CHILDREN.test(line) ||
+  opens(line) || CLOSE.test(line) || /^(#{1,6}\s|\s*```|\s*~~~|\s*>)/.test(line) || tableStart(line, next);
 
-/** Markdown as Confluence's storage format: headings, paragraphs, lists (nested), code blocks (the
- *  code macro), tables, quotes, rules, and the inline forms above. */
+/** Markdown as Confluence's storage format: headings, paragraphs, lists (nested), task lists, code
+ *  blocks (the code macro), tables, quotes, rules, the inline forms above, and the macros: blocks
+ *  (:::expand, :::info …, :::columns), [TOC], [CHILDREN]. */
 export function markdownToStorage(md: string): string {
   const lines = md.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = line.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)\s*$/);
+    const open = line.match(OPEN);
+    if (open && CONTAINERS.includes(open[1].toLowerCase())) {
+      const [body, next] = blockBody(lines, i + 1);
+      out.push(container(open[1].toLowerCase(), open[2], markdownToStorage(body.join("\n"))));
+      i = next;
+      continue;
+    }
+    const fence = line.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)\s*(.*?)\s*$/);
     if (fence) {
       const body: string[] = [];
       for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
       i++;
+      if (fence[2].toLowerCase() === "expand") {        // ```expand: its first line the title, then Markdown
+        const title = fence[3] || (body.shift() ?? "").trim();
+        out.push(container("expand", title, markdownToStorage(body.join("\n"))));
+        continue;
+      }
+      const options = params(fence[3], CODE_PARAMS.filter((k) => k !== "language"));
       out.push(`<ac:structured-macro ac:name="code">${fence[2] ? `<ac:parameter ac:name="language">${esc(fence[2])}</ac:parameter>` : ""}` +
+        options.map(([k, v]) => `<ac:parameter ac:name="${k}">${esc(v)}</ac:parameter>`).join("") +
         `<ac:plain-text-body>${cdata(body.join("\n"))}</ac:plain-text-body></ac:structured-macro>`);
       continue;
     }
-    if (!line.trim()) { i++; continue; }
+    if (!line.trim() || CLOSE.test(line)) { i++; continue; }   // a ":::" that closes nothing: dropped
     const toc = line.match(TOC);
     if (toc) { out.push(tocMacro(toc[1])); i++; continue; }
+    const children = line.match(CHILDREN);
+    if (children) { out.push(childrenMacro(children[1])); i++; continue; }
     const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
     if (heading) { out.push(`<h${heading[1].length}>${inlineToStorage(heading[2])}</h${heading[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push("<hr />"); i++; continue; }
-    if (line.trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")) {
+    if (tableStart(line, lines[i + 1])) {
       const head = cells(line);
       const rows: string[][] = [];
       for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) rows.push(cells(lines[i]));
@@ -254,12 +371,21 @@ export function markdownToStorage(md: string): string {
       out.push(`<blockquote>${markdownToStorage(quote.join("\n"))}</blockquote>`);
       continue;
     }
+    if (TASK.test(line)) {
+      const tasks: string[] = [];
+      for (let m; i < lines.length && (m = lines[i].match(TASK)); i++) {
+        tasks.push(`<ac:task><ac:task-status>${m[1] === " " ? "incomplete" : "complete"}</ac:task-status>` +
+          `<ac:task-body>${inlineToStorage(m[2].trim())}</ac:task-body></ac:task>`);
+      }
+      out.push(`<ac:task-list>${tasks.join("")}</ac:task-list>`);
+      continue;
+    }
     if (ITEM.test(line)) {
       const stack: { indent: number; tag: string }[] = [];
       let html = "";
       while (i < lines.length) {
         const m = lines[i].match(ITEM);
-        if (m) {
+        if (m && !(stack.length === 0 && TASK.test(lines[i]))) {
           const indent = m[1].replace(/\t/g, "    ").length, tag = /\d/.test(m[2]) ? "ol" : "ul";
           while (stack.length && stack[stack.length - 1].indent > indent) html += `</li></${stack.pop()!.tag}>`;
           const top = stack[stack.length - 1];
@@ -269,7 +395,7 @@ export function markdownToStorage(md: string): string {
           else { stack.push({ indent, tag }); html += `<${tag}><li>`; }
           html += inlineToStorage(m[3].trim());
           i++;
-        } else if (lines[i].trim() && /^\s+/.test(lines[i])) {
+        } else if (lines[i].trim() && /^\s+/.test(lines[i]) && !OPEN.test(lines[i]) && !CLOSE.test(lines[i])) {
           html += " " + inlineToStorage(lines[i].trim()); i++;
         } else if (!lines[i].trim() && ITEM.test(lines[i + 1] ?? "")) {
           i++;
@@ -280,13 +406,23 @@ export function markdownToStorage(md: string): string {
       continue;
     }
     const para: string[] = [];
-    for (; i < lines.length && lines[i].trim() && !ITEM.test(lines[i]) && !TOC.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|\s*>)/.test(lines[i])
-      && !(lines[i].trim().startsWith("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")); i++) para.push(lines[i].trim());
+    for (; i < lines.length && lines[i].trim() && !blockStart(lines[i], lines[i + 1]); i++) para.push(lines[i].trim());
     if (!para.length) { para.push(line.trim()); i++; }
     out.push(`<p>${para.map(inlineToStorage).join("<br />")}</p>`);
   }
   return out.join("");
 }
+
+/** What the write tools take, for their descriptions. */
+export const WRITE_FORMAT =
+  "Content is Markdown: headings, lists, tables, links, quotes; code blocks with options (```java title=\"Example\" " +
+  "linenumbers collapse); task lists (- [ ] to do, - [x] done); links to pages [[Page title]], [[SPACE:Title|text]]; " +
+  "status labels {status:green|DONE} (grey, red, yellow, green, blue, purple). Confluence macros, each a block from a " +
+  "line ':::name …' to a line ':::' with Markdown inside (they nest): ':::expand Title' collapsible, ':::info Title', " +
+  "':::note', ':::tip', ':::warning' (panels; the title optional), ':::panel Title', ':::columns' holding " +
+  "':::column 50%' blocks side by side. Lines of their own: [TOC] a table of contents (maxLevel=3 minLevel=2 " +
+  "type=flat outline exclude=…), [CHILDREN] the list of child pages (depth=2 sort=title). Headings inside an " +
+  "expand still appear in the TOC: keep the page's own structure outside expands.";
 
 /** Whether storage has a table of contents already. */
 export const hasToc = (storage: string) => /<ac:structured-macro\b[^>]*ac:name="toc"/i.test(storage);
